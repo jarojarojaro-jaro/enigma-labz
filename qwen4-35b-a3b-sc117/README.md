@@ -1,6 +1,16 @@
-# Qwen4-35B-A3B (SC117 uncensored) on one RX 7900 XTX: 259 t/s, 450K context
+# Qwen4-35B-A3B (SC117 uncensored) on one RX 7900 XTX: 466 tok/s in code, 450K context
 
-> **Writing code? Use the [DFlash2 setup](citri/).** Same weights and window: 420 tok/s on Python, 535 on JSON and 717 on a file edit at T=0, and it reads long documents faster too. The setup on this page (MTP) is for Polish and other languages the drafter does not know well.
+| Average tok/s, T=0 | [DFlash2 setup](citri/), 28 December | MTP setup, this page |
+|---|---:|---:|
+| **Code** | **466** | 300 |
+| **English prose** | **288** | 215 |
+| **Reading a 32.8K-token prompt** | **4,976** | 4,215 |
+
+**[Start with the DFlash2 setup](citri/)**: same weights, same window, our fastest. Looking for the original model in 4 bits? [Unsloth UD-Q4_K_XL](../qwen4-35b-a3b-ud-q4/).
+
+## The MTP setup
+
+The rest of this page is our first setup, from 12 December. It is still the faster one for Polish. Its numbers come from an older test with four prompts, so they do not match the table above.
 
 One consumer Radeon, factory clocks, a 35B MoE model with a 450 560-token context fully in VRAM:
 

@@ -71,9 +71,7 @@ These rows compare whole setups with the best llama.cpp settings we found on the
 
 ## Against the previous setups
 
-![Decode on code against our previous setups, 26 December: Qwen4 35B +55%, Muse Glimmer 1.5 30B +152%](assets/speed.png)
-
-The picture shows the builds of 26 December, the table those of 28 December.
+![Decode on code against our previous setups, 28 December: Qwen4 35B +55%, Muse Glimmer 1.5 30B +130%](assets/speed.png)
 
 | Average tok/s, before → now | Code | English prose | Reading a 30K prompt | Window |
 |---|---:|---:|---:|---:|
@@ -88,7 +86,7 @@ Code is seven tasks (Python, Rust, Java, JSON and a file edit), prose is three. 
 |---|---:|---:|
 | Decode with a long history, code and English | 227 → **255** tok/s at 440K | 61 → **94** tok/s at 119K |
 | Reading a long prompt | 3,934 → **4,885** tok/s at 440K | 631 → **1,029** tok/s at 119K |
-| First token, new 30K prompt | 7.3 → **6.6** s | 40.0 → **25.9** s |
+| First token, new 30K prompt | 7.3 → **6.6** s | 40.0 → **23.2** s |
 | First token, next question on the same text | 1.37 → **0.55** s at 440K | **0.34** → 0.58 s at 30K |
 
-One run per length. The reading rates and the first token of a new prompt are from 24 December, the Glimmer 119K rate from 26 December, the other two rows from 22 December, before the latest changes to both models. The 440K reading rates come from each engine's own timer, everything else from the same client. For Qwen4 the 30K row is 32.8K tokens, 2K of them cached in the old setup.
+One run per length. The first token of a new prompt is from 28 December, the reading rates are from 24 December, the Glimmer 119K rate from 26 December, the other two rows from 22 December, before the latest changes to both models. The 440K reading rates come from each engine's own timer, everything else from the same client. For Qwen4 the 30K row is 32.8K tokens, 2K of them cached in the old setup.
