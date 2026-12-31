@@ -61,12 +61,13 @@ The engine is [Pyroclast](https://github.com/AlienTekOrigin/Pyroclast), unmodifi
 
 ## MiniCPM5 15B on NVIDIA cards
 
-These rows compare whole setups with the best llama.cpp settings we found on the same card, not one change before and after.
+These rows compare whole setups with the best llama.cpp settings we found on the same card. Only the trading of experts is one change before and after.
 
 | What | How it works | Gain | Measured on | Where |
 |---|---|---:|---|---|
 | Conversation memory that grows, 8 GB | Basalt gives the KV its memory as the chat grows and takes it from the cache of experts | **+258%** | RTX 5060 Ti 8 GB, 254K window (llama.cpp 262K), code, T=0, 40.1 → 143.6 tok/s; prose 33.2 → 120.3 | [basalt.patch](minicpm5-15b/basalt.patch) |
 | Rare experts give way page by page, 12 GB | The KV grows with the chat, and the least used experts move to system RAM in 2 MB pages under the same address (cpm5) | **+75%** | RTX 3060, 262K window, code, T=0, 105.6 → 184.9 tok/s; prose 107.3 → 131.8 | [cpm5.patch](minicpm5-15b/cpm5.patch) |
+| Experts trade places, 8 GB | After every round the experts this chat uses move to the card and colder ones to RAM, beside the drafter; long prompts gather each layer on the card first (cpm5) | **+40%** | RTX 4060, 262K window, against the same engine without it, code, T=0, 54.3 → 76.0 tok/s; prose +71%, reading 379 → 1,215. RTX 3070: code 38.8 → 65.3 | [trade-experts.patch](minicpm5-15b/trade-experts.patch) |
 | The same on 16 GB | Twice the window of the 12 GB setup, with KV in 8 bits | **+25%** | RTX 5060 Ti 16 GB, 524K window (llama.cpp 328K), code, T=0, 182.8 → 229.1 tok/s; prose 156.2 → 170.3 | [cpm5.patch](minicpm5-15b/cpm5.patch) |
 
 ## Against the previous setups

@@ -1,0 +1,717 @@
+diff --git a/src/elastic.cu b/src/elastic.cu
+index c1e330a..0e4381a 100644
+--- a/src/elastic.cu
++++ b/src/elastic.cu
+@@ -46,6 +46,7 @@ bool ExpertMemory::move(Piece& p, bool on_card) {
+     p.page = {at, fresh.handle};
+     on_card_ += on_card ? 1 : -1;
+     p.on_card = on_card;
++    ++moves_;
+     return true;
+ }
+ 
+@@ -86,6 +87,12 @@ void ExpertMemory::to_card(size_t keep_free) {
+     }
+ }
+ 
++std::unordered_set<uintptr_t> ExpertMemory::ram_pages() const {
++    std::unordered_set<uintptr_t> out;
++    for (const Piece& p : pages_) if (!p.on_card) out.insert((uintptr_t)p.page.at);
++    return out;
++}
++
+ double ExpertMemory::ram_share() const {
+     double all = 0, ram = 0;
+     for (const Piece& p : pages_) { all += p.heat; if (!p.on_card) ram += p.heat; }
+diff --git a/src/elastic.h b/src/elastic.h
+index e96ec55..e05b7c1 100644
+--- a/src/elastic.h
++++ b/src/elastic.h
+@@ -4,6 +4,7 @@
+ #include <cuda.h>
+ #include <algorithm>
+ #include <type_traits>
++#include <unordered_set>
+ #include <vector>
+ 
+ namespace cpm5 {
+@@ -181,6 +182,8 @@ public:
+     size_t card_bytes() const { return on_card_ * vmm::page_bytes(); }
+     size_t ram_bytes()  const { return (pages_.size() - on_card_) * vmm::page_bytes(); }
+     double ram_share()  const;   // of all reads of expert memory
++    std::unordered_set<uintptr_t> ram_pages() const;   // addresses
++    int    moves() const { return moves_; }            // changes with ram_pages()
+     void   release();
+ 
+ private:
+@@ -193,6 +196,7 @@ private:
+     std::vector<Range> ranges_;
+     std::vector<Piece> pages_;      // sorted by heat, hottest first, once settle() has run
+     size_t on_card_ = 0;
++    int    moves_ = 0;
+     CUdeviceptr spare_ = 0;         // an address to fill a new page at before it takes its place
+ };
+ 
+diff --git a/src/engine.cu b/src/engine.cu
+index cca1e56..34df199 100644
+--- a/src/engine.cu
++++ b/src/engine.cu
+@@ -23,6 +23,7 @@ CPM5Engine::~CPM5Engine() {
+ }
+ 
+ void CPM5Engine::destroy() {
++    if (d_stage_) close_stage();
+     if (decode_exec_)    { cudaGraphExecDestroy(decode_exec_); decode_exec_ = nullptr; }
+     if (decode_graph_)   { cudaGraphDestroy(decode_graph_);    decode_graph_ = nullptr; }
+     for (int i = 0; i < MAX_VERIFY_M; ++i) {
+@@ -34,6 +35,13 @@ void CPM5Engine::destroy() {
+     if (stream_)         { cudaStreamDestroy(stream_);         stream_ = nullptr; }
+     if (scratch_slab_)          { cudaFree(scratch_slab_);             scratch_slab_ = nullptr; }
+     if (dspark_verify_slab_)    { cudaFree(dspark_verify_slab_);       dspark_verify_slab_ = nullptr; }
++    if (h_log_)                 { cudaFreeHost(h_log_);                h_log_ = nullptr; }
++    if (trade_stream_)          { cudaStreamSynchronize(trade_stream_); cudaStreamDestroy(trade_stream_); trade_stream_ = nullptr; }
++    if (traded_)                { cudaEventDestroy(traded_);           traded_ = nullptr; }
++    if (h_copies_)              { cudaFreeHost(h_copies_);             h_copies_ = nullptr; }
++    if (d_trade_)               { cudaFree(d_trade_);                  d_trade_ = nullptr; }
++    trading_ = false;
++    room_seen_ = -1;
+     if (h_token_pinned_)        { cudaFreeHost(h_token_pinned_);       h_token_pinned_ = nullptr; }
+     if (h_logits_pinned_)       { cudaFreeHost(h_logits_pinned_);      h_logits_pinned_ = nullptr; }
+     if (h_verify_argmax_pinned_){ cudaFreeHost(h_verify_argmax_pinned_); h_verify_argmax_pinned_ = nullptr; }
+@@ -55,6 +63,7 @@ void CPM5Engine::make_room(int tokens) {
+     for (const KVCache* c : caches)
+         if (c && tokens > c->backed()) need += (size_t)(c->rows_for(tokens) - c->rows_for(c->backed())) * c->row_bytes();
+     if (!need) return;
++    await_trades();
+     CUDA_CHECK(cudaStreamSynchronize(stream_));
+     const size_t free = free_vram();
+     if (free < need + opts_.reserve) weights_.experts.to_ram(need + opts_.reserve - free);
+@@ -71,6 +80,7 @@ void CPM5Engine::make_room(int tokens) {
+ 
+ void CPM5Engine::room_back(int tokens) {
+     if (kv_.rows_for(tokens) >= kv_.k_pages.pages()) return;
++    await_trades();
+     CUDA_CHECK(cudaStreamSynchronize(stream_));
+     kv_.give_back(tokens);
+     if (dspark_.is_loaded()) dspark_.kv().give_back(tokens);
+@@ -98,6 +108,183 @@ bool CPM5Engine::settle_room() {
+     return false;
+ }
+ 
++// By the copy engine. One copy may not cross from a page on the card to one in RAM, so it stays within a page on both sides.
++static void copy_pages(uint8_t* to, const uint8_t* from, size_t bytes, cudaStream_t s) {
++    const uintptr_t page = vmm::page_bytes();
++    for (size_t done = 0; done < bytes;) {
++        const size_t n = std::min({bytes - done, (size_t)(page - (uintptr_t)(to + done) % page), (size_t)(page - (uintptr_t)(from + done) % page)});
++        CUDA_CHECK(cudaMemcpyAsync(to + done, from + done, n, cudaMemcpyDefault, s));
++        done += n;
++    }
++}
++
++std::pair<double, double> CPM5Engine::take_expert_stats() {
++    const std::pair<double, double> r{reads_ ? (double)misses_ / reads_ : 0.0, steps_ ? (double)swaps_ / steps_ : 0.0};
++    swaps_ = misses_ = reads_ = steps_ = 0;
++    return r;
++}
++
++void CPM5Engine::open_stage(int tokens) {
++    if (d_stage_ || tokens < STAGE_TOKENS || !tracking()) return;
++    size_t bytes = 0;
++    for (const LayerWeights& lw : weights_.layers) {
++        size_t n = 0;
++        for (size_t i = 0; i + 2 < lw.expert_slices.size(); ++i) n += lw.expert_slices[i].bytes * lw.expert_slices[i].count;
++        bytes = std::max(bytes, n);
++    }
++    CUDA_CHECK(cudaStreamSynchronize(stream_));
++    const size_t free = free_vram(), need = bytes + opts_.reserve;
++    if (free < need && !weights_.experts.to_ram(need - free)) return;   // nearly full window: every expert is in RAM already
++    if (cudaMalloc(&d_stage_, bytes) != cudaSuccess) { d_stage_ = nullptr; return; }
++    CUDA_CHECK(cudaStreamCreateWithFlags(&gather_stream_, cudaStreamNonBlocking));
++    CUDA_CHECK(cudaEventCreateWithFlags(&stage_free_, cudaEventDisableTiming));
++    CUDA_CHECK(cudaEventCreateWithFlags(&stage_full_, cudaEventDisableTiming));
++}
++
++void CPM5Engine::close_stage() {
++    if (!d_stage_) return;
++    CUDA_CHECK(cudaStreamSynchronize(stream_));
++    cudaEventDestroy(stage_free_);
++    cudaEventDestroy(stage_full_);
++    cudaStreamDestroy(gather_stream_);
++    cudaFree(d_stage_);
++    d_stage_ = nullptr;
++    weights_.experts.to_card(opts_.reserve);
++}
++
++void CPM5Engine::gather_layer(int layer) {
++    CUDA_CHECK(cudaEventRecord(stage_free_, stream_));
++    CUDA_CHECK(cudaStreamWaitEvent(gather_stream_, stage_free_));
++    uint8_t* to = d_stage_;
++    const auto& slices = weights_.layers[layer].expert_slices;
++    for (size_t i = 0; i + 2 < slices.size(); ++i) {
++        copy_pages(to, slices[i].base, slices[i].bytes * slices[i].count, gather_stream_);
++        to += slices[i].bytes * slices[i].count;
++    }
++    CUDA_CHECK(cudaEventRecord(stage_full_, gather_stream_));
++}
++
++LayerWeights CPM5Engine::staged(int layer) const {
++    LayerWeights lw = weights_.layers[layer];
++    uint8_t* to = d_stage_;
++    for (size_t i = 0; i + 2 < lw.expert_slices.size(); ++i) {
++        const ExpertSlice& x = lw.expert_slices[i];
++        for (WeightMatrix* w : {&lw.w_moe_gu, &lw.w_moe_down, &lw.w_moe_gate, &lw.w_moe_up})
++            for (void** p : {&w->qs, &w->qh, &w->scales}) if (*p == x.base) *p = to;
++        to += x.bytes * x.count;
++    }
++    return lw;
++}
++
++void CPM5Engine::log_experts(int layer, int n, cudaStream_t s) {
++    if (!tracking()) return;
++    const int m = std::min(n, LOG_TOKENS);
++    CUDA_CHECK(cudaMemcpyAsync(d_log_ + layer * LOG_TOKENS * 17, d_top_ids_ + (n - m) * 17, m * 17 * sizeof(int), cudaMemcpyDeviceToDevice, s));
++}
++
++void CPM5Engine::fetch_log(int n) {
++    if (!tracking()) return;
++    const size_t row = std::min(n, LOG_TOKENS) * 17 * sizeof(int);
++    CUDA_CHECK(cudaMemcpy2DAsync(h_log_, row, d_log_, LOG_TOKENS * 17 * sizeof(int), row, cfg_.n_layers, cudaMemcpyDeviceToHost, stream_));
++}
++
++// Slots of which the greater part is in RAM.
++void CPM5Engine::find_ram_slots() {
++    if (room_seen_ == weights_.experts.moves()) return;
++    room_seen_ = weights_.experts.moves();
++    const auto ram = weights_.experts.ram_pages();
++    const uintptr_t page = vmm::page_bytes();
++    in_ram_.assign(cfg_.n_layers, std::vector<char>(cfg_.n_experts, 0));
++    for (int il = cfg_.n_dense_layers; il < cfg_.n_layers; ++il) {
++        for (int e = 0; e < cfg_.n_experts; ++e) {
++            size_t away = 0, all = 0;
++            for (const ExpertSlice& x : weights_.layers[il].expert_slices) {
++                const uintptr_t from = (uintptr_t)x.base + e * x.bytes, to = from + x.bytes;
++                all += x.bytes;
++                for (uintptr_t p = from / page * page; p < to; p += page)
++                    if (ram.count(p)) away += std::min(to, p + page) - std::max(from, p);
++            }
++            in_ram_[il][e] = away * 2 > all;
++        }
++    }
++}
++
++// The end of a prompt tells which experts its answer will use. A step verifies about 4 tokens, hence the power.
++void CPM5Engine::note_prompt(int n) {
++    if (!tracking() || !n) return;
++    const int m = std::min(n, LOG_TOKENS);
++    const double w = 0.5 * std::min(1.0, m / 16.0);
++    for (int il = cfg_.n_dense_layers; il < cfg_.n_layers; ++il) {
++        std::vector<int> used(cfg_.n_experts + 1, 0);
++        for (int t = 0; t < m; ++t) for (int k = 0; k < cfg_.n_experts_used; ++k) ++used[h_log_[(il * m + t) * 17 + k]];
++        for (int e = 0; e < cfg_.n_experts; ++e) rate_[il][e] += w * (1.0 - std::pow(1.0 - (double)used[e] / m, 4.0) - rate_[il][e]);
++    }
++}
++
++void CPM5Engine::await_trades() {
++    if (trading_) CUDA_CHECK(cudaStreamWaitEvent(stream_, traded_));
++    trading_ = false;
++}
++
++void CPM5Engine::trade_experts(int n) {
++    if (!tracking()) return;
++    constexpr double Keep = 0.95, Gain = 0.1;
++    find_ram_slots();
++    struct Trade { double gain; int layer, cold, hot; };
++    std::vector<Trade> trades;
++    std::vector<int> card, ram;
++    for (int il = cfg_.n_dense_layers; il < cfg_.n_layers; ++il) {
++        std::vector<char> used(cfg_.n_experts + 1, 0);
++        for (int t = 0; t < n; ++t) for (int k = 0; k < cfg_.n_experts_used; ++k) used[h_log_[(il * n + t) * 17 + k]] = 1;
++        auto& rate = rate_[il];
++        card.clear();
++        ram.clear();
++        for (int e = 0; e < cfg_.n_experts; ++e) {
++            rate[e] = rate[e] * Keep + (used[e] ? 1.0 - Keep : 0.0);
++            (in_ram_[il][e] ? ram : card).push_back(e);
++            reads_  += used[e];
++            misses_ += used[e] && in_ram_[il][e];
++        }
++        std::sort(card.begin(), card.end(), [&](int a, int b) { return rate[a] < rate[b]; });
++        std::sort(ram.begin(), ram.end(), [&](int a, int b) { return rate[a] > rate[b]; });
++        for (size_t i = 0; i < std::min(card.size(), ram.size()) && rate[ram[i]] > rate[card[i]] + Gain; ++i)
++            trades.push_back({rate[ram[i]] - rate[card[i]], il, card[i], ram[i]});
++    }
++    if ((int)trades.size() > MAX_TRADES) {
++        std::partial_sort(trades.begin(), trades.begin() + MAX_TRADES, trades.end(), [](const Trade& a, const Trade& b) { return a.gain > b.gain; });
++        trades.resize(MAX_TRADES);
++    }
++    CopyJob* jobs = h_copies_;
++    auto pieces = [&](uint8_t* to, const uint8_t* from, size_t bytes) {
++        for (size_t at = 0; at < bytes; at += COPY_BYTES) *jobs++ = {to + at, from + at, std::min(COPY_BYTES, bytes - at)};
++    };
++    for (size_t first = 0; first < trades.size(); first += TRADE_BATCH) {
++        const size_t last = std::min(trades.size(), first + TRADE_BATCH);
++        // The hot ones to the card, the cold ones into their places, then the hot ones into theirs.
++        for (int step = 0; step < 3; ++step) {
++            CopyJob* const start = jobs;
++            for (size_t i = first; i < last; ++i) {
++                uint8_t* at = d_trade_ + (i - first) * expert_bytes_;
++                for (const ExpertSlice& x : weights_.layers[trades[i].layer].expert_slices) {
++                    uint8_t* cold = x.base + trades[i].cold * x.bytes, * hot = x.base + trades[i].hot * x.bytes;
++                    if (step == 0) copy_pages(at, hot, x.bytes, trade_stream_);
++                    if (step == 1) copy_pages(hot, cold, x.bytes, trade_stream_);
++                    if (step == 2) pieces(cold, at, x.bytes);
++                    at += (x.bytes + 15) / 16 * 16;
++                }
++            }
++            launch_copies(start, (int)(jobs - start), trade_stream_);
++        }
++    }
++    for (const Trade& t : trades) std::swap(rate_[t.layer][t.cold], rate_[t.layer][t.hot]);
++    if (!trades.empty()) {
++        CUDA_CHECK(cudaEventRecord(traded_, trade_stream_));
++        trading_ = true;
++    }
++    swaps_ += (long)trades.size();
++    ++steps_;
++}
++
+ void CPM5Engine::alloc_scratch() {
+     auto align256 = [](size_t n) -> size_t { return (n + 255) & ~size_t(255); };
+     const int C = MAX_PREFILL_CHUNK;
+@@ -110,6 +297,7 @@ void CPM5Engine::alloc_scratch() {
+         return p;
+     };
+ 
++    size_t o_log          = reserve((size_t)cfg_.n_layers * LOG_TOKENS * 17 * sizeof(int));
+     size_t o_pos          = reserve(sizeof(int));
+     size_t o_cur_tok      = reserve(sizeof(int));
+     size_t o_grid_cnt     = reserve(sizeof(int));
+@@ -149,6 +337,7 @@ void CPM5Engine::alloc_scratch() {
+     scratch_bytes_ = off;
+ 
+     uint8_t* base = static_cast<uint8_t*>(scratch_slab_);
++    d_log_          = reinterpret_cast<int*>(base + o_log);
+     d_pos_          = reinterpret_cast<int*>(base + o_pos);
+     d_cur_token_    = reinterpret_cast<int*>(base + o_cur_tok);
+     d_grid_counter_ = reinterpret_cast<int*>(base + o_grid_cnt);
+@@ -182,6 +371,24 @@ void CPM5Engine::alloc_scratch() {
+     d_prefill_tmp_  = reinterpret_cast<float*>(base + o_prefill_tmp);
+ 
+     CUDA_CHECK(cudaMallocHost(&h_token_pinned_, sizeof(int)));
++    CUDA_CHECK(cudaMallocHost(&h_log_, (size_t)cfg_.n_layers * LOG_TOKENS * 17 * sizeof(int)));
++    size_t jobs = 0;
++    expert_bytes_ = 0;
++    rate_.assign(cfg_.n_layers, {});
++    for (int il = cfg_.n_dense_layers; il < cfg_.n_layers; ++il) {
++        size_t n = 0, bytes = 0;
++        for (const ExpertSlice& x : weights_.layers[il].expert_slices) {
++            n     += (x.bytes + COPY_BYTES - 1) / COPY_BYTES;
++            bytes += (x.bytes + 15) / 16 * 16;
++        }
++        jobs = std::max(jobs, n);
++        expert_bytes_ = std::max(expert_bytes_, bytes);
++        for (double r : weights_.layers[il].expert_rate) rate_[il].push_back(1.0 - std::pow(1.0 - std::min(r, 0.99), 4.0));
++    }
++    CUDA_CHECK(cudaMallocHost(&h_copies_, 2 * MAX_TRADES * jobs * sizeof(CopyJob)));
++    CUDA_CHECK(cudaMalloc(&d_trade_, TRADE_BATCH * expert_bytes_));
++    CUDA_CHECK(cudaStreamCreateWithFlags(&trade_stream_, cudaStreamNonBlocking));
++    CUDA_CHECK(cudaEventCreateWithFlags(&traded_, cudaEventDisableTiming));
+     CUDA_CHECK(cudaMallocHost(&h_logits_pinned_, (size_t)cfg_.vocab_size * sizeof(float)));
+     printf("[engine] Allocated %.2f MiB compute scratch\n", (double)scratch_bytes_ / (1024.0 * 1024.0));
+ }
+@@ -371,6 +578,7 @@ void CPM5Engine::enqueue_decode_step(int num_splits, cudaStream_t s) {
+             launch_moe_router_fused_dev(d_x_norm_, lw.router_w, lw.router_b, d_router_log_,
+                                         d_top_ids_, d_top_w_, cfg_.n_experts, cfg_.n_experts_used,
+                                         cfg_.routed_scale, d_grid_counter_, s);
++            log_experts(il, 1, s);
+             if (lw.moe_fused_gu) {
+                 launch_moe_gu_swiglu_q8_dev(lw.w_moe_gu, d_act_hidden_, d_top_ids_, d_act_moe_, n_active, s);
+             } else {
+@@ -395,7 +603,8 @@ void CPM5Engine::enqueue_decode_step(int num_splits, cudaStream_t s) {
+ }
+ 
+ void CPM5Engine::ensure_decode_graph(int num_splits) {
+-    if (decode_exec_ && graph_splits_ == num_splits) return;
++    const int key = num_splits * 2 + tracking();
++    if (decode_exec_ && graph_splits_ == key) return;
+     if (decode_exec_)  { cudaGraphExecDestroy(decode_exec_); decode_exec_ = nullptr; }
+     if (decode_graph_) { cudaGraphDestroy(decode_graph_);    decode_graph_ = nullptr; }
+ 
+@@ -403,7 +612,7 @@ void CPM5Engine::ensure_decode_graph(int num_splits) {
+     enqueue_decode_step(num_splits, stream_);
+     CUDA_CHECK(cudaStreamEndCapture(stream_, &decode_graph_));
+     CUDA_CHECK(cudaGraphInstantiate(&decode_exec_, decode_graph_, nullptr, nullptr, 0));
+-    graph_splits_ = num_splits;
++    graph_splits_ = key;
+ }
+ 
+ void CPM5Engine::prefill_chunk_dp4a(int start_pos, int chunk, bool capture_taps) {
+@@ -434,6 +643,7 @@ void CPM5Engine::prefill_chunk_dp4a(int start_pos, int chunk, bool capture_taps)
+         } else {
+             launch_moe_router(d_x_norm_, lw.router_w, lw.router_b, d_router_log_,
+                               d_top_ids_, d_top_w_, chunk, cfg_.n_experts, cfg_.n_experts_used, cfg_.routed_scale, stream_);
++            log_experts(il, chunk, stream_);
+             if (lw.moe_fused_gu) {
+                 launch_moe_gu_swiglu(lw.w_moe_gu, d_act_hidden_, d_top_ids_, d_moe_mid_, chunk, n_active, stream_);
+             } else {
+@@ -463,7 +673,9 @@ void CPM5Engine::prefill_chunk_cublas(int start_pos, int chunk, bool capture_tap
+     const int n_taps      = capture_taps ? dspark_.n_taps() : 0;
+ 
+     for (int il = 0; il < cfg_.n_layers; ++il) {
+-        const auto& lw = weights_.layers[il];
++        const bool stage = d_stage_ && weights_.layers[il].is_moe;
++        const LayerWeights lw = stage ? staged(il) : weights_.layers[il];
++        if (stage) gather_layer(il);
+         if (capture_taps && tap_map_[il] >= 0) {
+             launch_scatter_layer_tap(d_x_, d_target_feats_, chunk, cfg_.hidden_size, n_taps, tap_map_[il], stream_);
+         }
+@@ -512,8 +724,10 @@ void CPM5Engine::prefill_chunk_cublas(int start_pos, int chunk, bool capture_tap
+                 &one, lw.router_w, cfg_.hidden_size, d_x_norm_, cfg_.hidden_size,
+                 &zero, d_router_log_, cfg_.n_experts));
+             launch_moe_router_topk_only(d_router_log_, lw.router_b, d_top_ids_, d_top_w_, chunk, cfg_.routed_scale, stream_);
++            log_experts(il, chunk, stream_);
+             launch_moe_build_tiles(d_top_ids_, d_top_w_, chunk, n_active, n_total_exp,
+                                    d_sorted_toks_, d_sorted_w_, d_moe_tiles_, d_num_tiles_, stream_);
++            if (stage) CUDA_CHECK(cudaStreamWaitEvent(stream_, stage_full_));
+             if (lw.moe_fused_gu) {
+                 launch_moe_gu_swiglu_grouped_mma(lw.w_moe_gu, d_x_f16_, d_sorted_toks_,
+                                                  d_moe_tiles_, d_num_tiles_, max_tiles, d_moe_mid_f16_, stream_);
+@@ -562,6 +776,7 @@ void CPM5Engine::enqueue_verify_batch(int M, int splits, cudaStream_t s) {
+                                  cfg_.hidden_size, cfg_.rms_eps, M, s);
+             launch_moe_router(d_x_norm_, lw.router_w, lw.router_b, d_router_log_,
+                               d_top_ids_, d_top_w_, M, cfg_.n_experts, cfg_.n_experts_used, cfg_.routed_scale, s);
++            log_experts(il, M, s);
+             launch_moe_build_tiles(d_top_ids_, d_top_w_, M, n_active, n_total_exp,
+                                    d_sorted_toks_, d_sorted_w_, d_moe_tiles_, d_num_tiles_, s);
+             if (lw.moe_fused_gu) {
+@@ -580,6 +795,7 @@ void CPM5Engine::enqueue_verify_batch(int M, int splits, cudaStream_t s) {
+             launch_moe_router_fused_dev(d_x_norm_, lw.router_w, lw.router_b, d_router_log_,
+                                         d_top_ids_, d_top_w_, cfg_.n_experts, cfg_.n_experts_used,
+                                         cfg_.routed_scale, d_grid_counter_, s);
++            log_experts(il, 1, s);
+             if (lw.moe_fused_gu) {
+                 launch_moe_gu_swiglu_q8_dev(lw.w_moe_gu, d_act_hidden_, d_top_ids_, d_act_moe_, n_active, s);
+             } else {
+@@ -607,18 +823,20 @@ void CPM5Engine::enqueue_verify_batch(int M, int splits, cudaStream_t s) {
+ 
+ void CPM5Engine::ensure_verify_graph(int M, int splits) {
+     const int idx = M - 1;
+-    if (verify_exec_[idx] && verify_graph_splits_[idx] == splits) return;
++    const int key = splits * 2 + tracking();
++    if (verify_exec_[idx] && verify_graph_splits_[idx] == key) return;
+     if (verify_exec_[idx])  { cudaGraphExecDestroy(verify_exec_[idx]);  verify_exec_[idx] = nullptr; }
+     if (verify_graph_[idx]) { cudaGraphDestroy(verify_graph_[idx]);     verify_graph_[idx] = nullptr; }
+     CUDA_CHECK(cudaStreamBeginCapture(stream_, cudaStreamCaptureModeGlobal));
+     enqueue_verify_batch(M, splits, stream_);
+     CUDA_CHECK(cudaStreamEndCapture(stream_, &verify_graph_[idx]));
+     CUDA_CHECK(cudaGraphInstantiate(&verify_exec_[idx], verify_graph_[idx], nullptr, nullptr, 0));
+-    verify_graph_splits_[idx] = splits;
++    verify_graph_splits_[idx] = key;
+ }
+ 
+ void CPM5Engine::verify_batch_dp4a(const int* tokens, int M, int start_pos) {
+     const int splits = choose_verify_splits(start_pos + M);
++    await_trades();
+     CUDA_CHECK(cudaMemcpyAsync(d_tokens_batch_, tokens, M * sizeof(int), cudaMemcpyHostToDevice, stream_));
+     CUDA_CHECK(cudaMemcpyAsync(d_pos_, &start_pos, sizeof(int), cudaMemcpyHostToDevice, stream_));
+     if (opts_.use_graph) {
+@@ -632,6 +850,8 @@ void CPM5Engine::verify_batch_dp4a(const int* tokens, int M, int start_pos) {
+ void CPM5Engine::prefill_raw(const int* tokens, int n_total, bool inject_dspark) {
+     const bool do_taps = inject_dspark && dspark_.is_loaded();
+     make_room(pos_ + n_total + 1);
++    await_trades();
++    open_stage(n_total);
+     for (int off = 0; off < n_total; off += MAX_PREFILL_CHUNK) {
+         const int chunk = std::min(MAX_PREFILL_CHUNK, n_total - off);
+         const int start_pos = pos_;
+@@ -654,6 +874,8 @@ void CPM5Engine::prefill_raw(const int* tokens, int n_total, bool inject_dspark)
+         pos_ += chunk;
+ 
+         if (is_last_chunk) {
++            fetch_log(chunk);
++            prompt_tokens_ = chunk;
+             float* last_x = d_x_ + (int64_t)(chunk - 1) * cfg_.hidden_size;
+             launch_rmsnorm_quant(last_x, nullptr, weights_.output_norm, d_act_hidden_, nullptr,
+                                  cfg_.hidden_size, cfg_.rms_eps, 1, stream_);
+@@ -663,6 +885,7 @@ void CPM5Engine::prefill_raw(const int* tokens, int n_total, bool inject_dspark)
+             CUDA_CHECK(cudaMemcpyAsync(h_token_pinned_, d_cur_token_, sizeof(int), cudaMemcpyDeviceToHost, stream_));
+         }
+     }
++    close_stage();
+ }
+ 
+ int CPM5Engine::prefill(const std::vector<int>& tokens) {
+@@ -805,6 +1028,7 @@ int CPM5Engine::prefill_cached(
+ 
+     static const std::unordered_map<int, int> empty_freq;
+     int first_tok = sample_logits_host(sp, rng, kv_tokens_, empty_freq);
++    note_prompt(prompt_tokens_);
+     auto t1 = std::chrono::steady_clock::now();
+ 
+     if (stats) {
+@@ -822,6 +1046,7 @@ int CPM5Engine::decode_step_greedy(int token_id) {
+ 
+     make_room(pos_ + 1);
+     int splits = choose_num_splits(pos_ + 1);
++    await_trades();
+     if (opts_.use_graph) {
+         ensure_decode_graph(splits);
+         CUDA_CHECK(cudaGraphLaunch(decode_exec_, stream_));
+@@ -829,8 +1054,10 @@ int CPM5Engine::decode_step_greedy(int token_id) {
+         enqueue_decode_step(splits, stream_);
+     }
+ 
++    fetch_log(1);
+     CUDA_CHECK(cudaMemcpyAsync(h_token_pinned_, d_cur_token_, sizeof(int), cudaMemcpyDeviceToHost, stream_));
+     CUDA_CHECK(cudaStreamSynchronize(stream_));
++    trade_experts(1);
+     pos_ += 1;
+     kv_tokens_.push_back(token_id);
+     return *h_token_pinned_;
+@@ -846,6 +1073,7 @@ int CPM5Engine::decode_step_sampled(
+ 
+     make_room(pos_ + 1);
+     int splits = choose_num_splits(pos_ + 1);
++    await_trades();
+     if (opts_.use_graph) {
+         ensure_decode_graph(splits);
+         CUDA_CHECK(cudaGraphLaunch(decode_exec_, stream_));
+@@ -860,9 +1088,12 @@ int CPM5Engine::decode_step_sampled(
+         CUDA_CHECK(cudaMemcpyAsync(h_token_pinned_, d_cur_token_, sizeof(int), cudaMemcpyDeviceToHost, stream_));
+     }
+ 
++    fetch_log(1);
+     pos_ += 1;
+     kv_tokens_.push_back(token_id);
+-    return sample_logits_host(sp, rng, recent_tokens, freq_map);
++    const int next = sample_logits_host(sp, rng, recent_tokens, freq_map);
++    trade_experts(1);
++    return next;
+ }
+ 
+ // Build exact truncated sparse target probability distribution for lossless speculative rejection sampling
+@@ -1003,6 +1234,7 @@ void CPM5Engine::speculative_step(
+     for (int i = 0; i < k; ++i) verify_toks[i + 1] = drafts[i].id;
+ 
+     verify_batch_dp4a(verify_toks, M, pos0);
++    fetch_log(M);
+ 
+     const bool has_penalties = (sp.repeat_penalty != 1.0f && !recent_tokens.empty()) ||
+                                (sp.presence_penalty != 0.0f && !freq_map.empty()) ||
+@@ -1135,6 +1367,7 @@ void CPM5Engine::speculative_step(
+     CUDA_CHECK(cudaMemcpyAsync(d_pos_, &pos_, sizeof(int), cudaMemcpyHostToDevice, stream_));
+     kv_tokens_.insert(kv_tokens_.end(), verify_toks, verify_toks + n_commit);
+     dspark_.inject_context(d_target_feats_, pos0, n_commit);
++    trade_experts(M);
+ }
+ 
+ std::vector<int> CPM5Engine::generate_greedy(
+@@ -1156,6 +1389,7 @@ std::vector<int> CPM5Engine::generate_greedy(
+         if (pos_ >= opts_.max_ctx - 1) break;
+         make_room(pos_ + 1);
+     int splits = choose_num_splits(pos_ + 1);
++    await_trades();
+         if (opts_.use_graph) {
+             ensure_decode_graph(splits);
+             CUDA_CHECK(cudaGraphLaunch(decode_exec_, stream_));
+@@ -1288,7 +1522,9 @@ bool CPM5Engine::score(const std::vector<int>& tokens, const std::string& out, c
+     for (int pos = 0; pos < n; pos += MAX_VERIFY_M) {
+         verify_batch_dp4a(tokens.data() + pos, MAX_VERIFY_M, pos);
+         CUDA_CHECK(cudaMemcpyAsync(h_verify_logits_pinned_, d_verify_logits_, (size_t)MAX_VERIFY_M * V * sizeof(float), cudaMemcpyDeviceToHost, stream_));
++        fetch_log(MAX_VERIFY_M);
+         CUDA_CHECK(cudaStreamSynchronize(stream_));
++        trade_experts(MAX_VERIFY_M);
+         for (int m = 0; m < MAX_VERIFY_M; ++m) {
+             const float* x = h_verify_logits_pinned_ + (size_t)m * V;
+             if (ref.empty()) {
+@@ -1307,6 +1543,7 @@ bool CPM5Engine::score(const std::vector<int>& tokens, const std::string& out, c
+         }
+     }
+     fclose(f);
++    printf("[score] %.1f%% of the experts read from RAM\n", 100.0 * take_expert_stats().first);
+     if (!ref.empty()) printf("[score] %d tokens, kv=%s: KLD %.5f, worst token %.3f, same top token %.2f%%\n", n, kv_type_name(kv_.type), kld / n, worst, 100.0 * same / n);
+     return true;
+ }
+diff --git a/src/engine.h b/src/engine.h
+index 8ce148e..55fa105 100644
+--- a/src/engine.h
++++ b/src/engine.h
+@@ -113,6 +113,8 @@ public:
+     const Tokenizer&     tokenizer() const { return tok_; }
+     const std::string&   chat_template_str() const { return chat_template_str_; }
+     int current_pos() const { return pos_; }
++    // Since the last call: the share of expert reads that came from RAM, and experts traded per step.
++    std::pair<double, double> take_expert_stats();
+     size_t total_vram_bytes() const {
+         return weights_.total_vram_bytes + weights_.experts.card_bytes() + kv_.vram_bytes + scratch_bytes_
+              + dspark_.total_vram_bytes() + dspark_verify_bytes_;
+@@ -209,6 +211,43 @@ private:
+     void room_back(int tokens);
+     void print_room() const;
+     bool settle_room();
++
++    // While experts lie in RAM, the ones this conversation uses trade places with cold ones on the card, a few after
++    // every step. An expert is a slot of its layer's arrays; its data, its router row and its rate move together.
++    static constexpr int LOG_TOKENS = 64;
++    static constexpr int MAX_TRADES = 48;   // after a step
++    static constexpr int TRADE_BATCH = 8;   // so many experts pass through d_trade_ at a time
++    void log_experts(int layer, int n, cudaStream_t s);   // the choice of the last tokens of n
++    void fetch_log(int n);                                // to the host; valid once the stream is synchronized
++    void note_prompt(int n);
++    void trade_experts(int n);     // runs beside the drafter; the next step waits for it
++    void await_trades();
++    void find_ram_slots();
++    bool tracking() const { return weights_.experts.ram_bytes() > 0; }
++    // A long prompt reads every expert several times per chunk, over PCIe when it lies in RAM. So each layer's experts
++    // are gathered on the card first, while the layer before still computes its attention.
++    static constexpr int STAGE_TOKENS = 512;   // shorter prompts are not worth making room for
++    void open_stage(int tokens);
++    void close_stage();
++    void gather_layer(int layer);
++    LayerWeights staged(int layer) const;
++    uint8_t* d_stage_ = nullptr;
++    cudaStream_t gather_stream_ = nullptr;
++    cudaEvent_t  stage_free_ = nullptr, stage_full_ = nullptr;
++
++    int*   d_log_ = nullptr;                    // [n_layers, LOG_TOKENS, 17]
++    int*   h_log_ = nullptr;                    // [n_layers, n, 17] of the last fetch
++    CopyJob*     h_copies_ = nullptr;
++    uint8_t*     d_trade_ = nullptr;            // [TRADE_BATCH, expert_bytes_]
++    size_t       expert_bytes_ = 0;             // of the largest
++    cudaStream_t trade_stream_ = nullptr;
++    cudaEvent_t  traded_ = nullptr;
++    bool         trading_ = false;
++    std::vector<std::vector<double>> rate_;     // [layer][slot]: how often a step uses it
++    std::vector<std::vector<char>>   in_ram_;   // [layer][slot]
++    int    room_seen_ = -1;                     // experts.moves() that in_ram_ knows
++    int    prompt_tokens_ = 0;                  // of the last prefill, to be noted
++    long   swaps_ = 0, misses_ = 0, reads_ = 0, steps_ = 0;
+     void alloc_scratch();
+     void enqueue_decode_step(int num_splits, cudaStream_t stream);
+     void enqueue_verify_batch(int M, int splits, cudaStream_t stream);
+diff --git a/src/kernels.cu b/src/kernels.cu
+index b8b9100..730ad33 100644
+--- a/src/kernels.cu
++++ b/src/kernels.cu
+@@ -2919,4 +2919,17 @@ void launch_moe_down_grouped_dp4a(
+     }
+ }
+ 
++__global__ void copy_kernel(const CopyJob* jobs) {
++    const CopyJob job = jobs[blockIdx.x];
++    if (job.bytes % 16) {
++        for (int i = threadIdx.x; i < (int)(job.bytes / 4); i += blockDim.x) reinterpret_cast<uint32_t*>(job.to)[i] = reinterpret_cast<const uint32_t*>(job.from)[i];
++    } else {
++        for (int i = threadIdx.x; i < (int)(job.bytes / 16); i += blockDim.x) reinterpret_cast<uint4*>(job.to)[i] = reinterpret_cast<const uint4*>(job.from)[i];
++    }
++}
++
++void launch_copies(const CopyJob* jobs, int n, cudaStream_t stream) {
++    if (n) copy_kernel<<<n, 256, 0, stream>>>(jobs);
++}
++
+ } // namespace cpm5
+diff --git a/src/kernels.cuh b/src/kernels.cuh
+index 778a03a..a50e09c 100644
+--- a/src/kernels.cuh
++++ b/src/kernels.cuh
+@@ -147,4 +147,13 @@ void launch_moe_down_grouped_dp4a(
+     const MoETile* tiles, const int* d_num_tiles, int max_tiles,
+     int max_m, int n_routed_experts, float* x_out, cudaStream_t stream);
+ 
++// Copies on the card. bytes: a multiple of 4, up to COPY_BYTES.
++struct CopyJob {
++    uint8_t*       to;
++    const uint8_t* from;
++    size_t         bytes;
++};
++constexpr size_t COPY_BYTES = 32768;
++void launch_copies(const CopyJob* jobs, int n, cudaStream_t stream);
++
+ } // namespace cpm5
+diff --git a/src/server.cpp b/src/server.cpp
+index 5faf99f..7c3c2fa 100644
+--- a/src/server.cpp
++++ b/src/server.cpp
+@@ -548,6 +548,9 @@ static void handle_chat_completions(SOCKET sock, ServerContext& ctx, const Json&
+                 timings.set("predicted_n", completion_tokens);
+                 timings.set("predicted_ms", gen_ms);
+                 timings.set("predicted_per_second", tg_tps);
++                const auto moved = ctx.engine.take_expert_stats();
++                timings.set("experts_from_ram", moved.first);
++                timings.set("experts_traded_per_step", moved.second);
+                 if (ctx.engine.has_dspark()) {
+                     timings.set("drafted_n", total_drafted);
+                     timings.set("accepted_n", total_accepted);
+@@ -688,6 +691,9 @@ static void handle_chat_completions(SOCKET sock, ServerContext& ctx, const Json&
+     timings.set("predicted_n", completion_tokens);
+     timings.set("predicted_ms", gen_ms);
+     timings.set("predicted_per_second", tg_tps);
++    const auto moved = ctx.engine.take_expert_stats();
++    timings.set("experts_from_ram", moved.first);
++    timings.set("experts_traded_per_step", moved.second);
+     if (ctx.engine.has_dspark()) {
+         timings.set("drafted_n", total_drafted);
+         timings.set("accepted_n", total_accepted);
+diff --git a/src/weights.cu b/src/weights.cu
+index 79f89ae..02cf8ca 100644
+--- a/src/weights.cu
++++ b/src/weights.cu
+@@ -401,6 +401,9 @@ void ModelWeights::place_experts(WeightMatrix& wm, const std::vector<uint8_t>& q
+     wm.qs     = experts.put(qs, heat, keep_free_);
+     wm.qh     = experts.put(qh, heat, keep_free_);
+     wm.scales = experts.put(scales, heat, keep_free_);
++    if (!qs.empty())     slices_.push_back({static_cast<uint8_t*>(wm.qs), qs.size() / heat.size(), (int)heat.size()});
++    if (!qh.empty())     slices_.push_back({static_cast<uint8_t*>(wm.qh), qh.size() / heat.size(), (int)heat.size()});
++    if (!scales.empty()) slices_.push_back({static_cast<uint8_t*>(wm.scales), scales.size() / heat.size(), (int)heat.size()});
+ }
+ 
+ void ModelWeights::sort_experts(int layer, int n) {
+@@ -682,6 +685,11 @@ bool ModelWeights::load_from_gguf(const GGUFFile& gguf, const ModelConfig& cfg,
+             lw.w_sh_gu   = upload_matrix_interleave_gu(gs, us);
+             lw.w_sh_down = (de.type == ds.type) ? WeightMatrix{} : upload_matrix_single(ds);
+         }
++        lw.expert_slices = std::move(slices_);
++        slices_.clear();
++        lw.expert_slices.push_back({reinterpret_cast<uint8_t*>(lw.router_w), cfg.hidden_size * sizeof(float), cfg.n_experts});
++        lw.expert_slices.push_back({reinterpret_cast<uint8_t*>(lw.router_b), sizeof(float), cfg.n_experts});
++        lw.expert_rate = heat_;
+     }
+ 
+     experts.settle();
+diff --git a/src/weights.h b/src/weights.h
+index b6a6aa1..e0ed450 100644
+--- a/src/weights.h
++++ b/src/weights.h
+@@ -25,6 +25,13 @@ struct WeightMatrix {
+     size_t vram_bytes = 0;
+ };
+ 
++// Expert e has bytes [e * bytes, (e + 1) * bytes) of the array.
++struct ExpertSlice {
++    uint8_t* base;
++    size_t   bytes;
++    int      count;   // 160, or 161 with the shared expert
++};
++
+ struct LayerWeights {
+     float*       attn_norm = nullptr; // [2048] F32
+     WeightMatrix w_qkg;               // Fused [Q (4096); K (256); Gate (4096)] = [8448, 2048]
+@@ -52,6 +59,9 @@ struct LayerWeights {
+     WeightMatrix w_moe_up;           // 160 experts * [512, 2048]
+     WeightMatrix w_sh_gu;            // [2 * 512, 2048]
+     WeightMatrix w_sh_down;          // [2048, 512]
++
++    std::vector<ExpertSlice> expert_slices;   // everything that belongs to an expert; the last two are the router's
++    std::vector<double>      expert_rate;     // how often a token uses it, on ordinary text
+ };
+ 
+ class ModelWeights {
+@@ -80,6 +90,7 @@ private:
+     size_t keep_free_ = 0;
+     std::vector<int>    order_;   // of the layer that is loading: which expert of the file comes as number i, busiest first
+     std::vector<double> heat_;    // and how often it is used
++    std::vector<ExpertSlice> slices_;   // of that layer
+     void* gpu_alloc(size_t bytes);
+     void  place(WeightMatrix& wm, const std::vector<uint8_t>& qs, const std::vector<uint8_t>& qh, const std::vector<uint8_t>& scales, bool lookup = false);
+     void  place_experts(WeightMatrix& wm, const std::vector<uint8_t>& qs, const std::vector<uint8_t>& qh, const std::vector<uint8_t>& scales, bool shared);

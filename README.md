@@ -18,7 +18,7 @@ Measured in December 2026: Qwen4 and Glimmer on the 28th (two runs each), the Un
 
 ² Part of the experts live in system RAM (64 GB needed). The engine allows noncommercial use only. Peak VRAM of the 4-bit Qwen4 is from this test, not from a full window.
 
-³ Not on the RX 7900 XTX: this is an RTX 5060 Ti 16 GB, 28 December, one run, three code tasks, two of prose and a 10K prompt. The folder also has setups for 8 GB (RTX 50) and 12 GB cards.
+³ Not on the RX 7900 XTX: this is an RTX 5060 Ti 16 GB, 28 December, one run, three code tasks, two of prose and a 10K prompt. The folder also has setups for 8 GB and 12 GB cards.
 
 ## Which one
 
