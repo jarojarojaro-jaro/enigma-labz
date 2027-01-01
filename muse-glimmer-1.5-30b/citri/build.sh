@@ -35,7 +35,7 @@ tar -xzf engine-986a3d5.tar.gz --strip-components=1 -C engine
 tar -xzf llama.tar.gz --strip-components=1 -C engine/deps/llama.cpp
 tar -xzf core-30c9da622.tar.gz --strip-components=2 -C core --wildcards '*/lib/*'
 patch --batch --fuzz=0 -d core -p2 < "$root/live-fork.patch"
-for p in draft-tree newer-citri; do patch --batch --fuzz=0 -d engine -p1 < "$root/$p.patch"; done
+for p in draft-tree newer-citri cheaper-checks; do patch --batch --fuzz=0 -d engine -p1 < "$root/$p.patch"; done
 for p in system-checkpoint disconnect; do patch --batch --fuzz=0 -p1 < "$root/$p.patch"; done
 gem_lib() {
     fetch "https://rubygems.org/gems/$1.gem" "$1.gem" "$2"

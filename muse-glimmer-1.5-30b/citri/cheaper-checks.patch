@@ -1,0 +1,103 @@
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
+index a3654e0..8c6992b 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_glimmer.rb
+@@ -559,6 +559,9 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+         heads_total = kvheads * repeat
+         split = prompt_split(args)
+         kernel = ring.zero? ? 'muse_prompt_attention_full' : prompt_attention_kernel
++        waves = prompt_attention_waves
++        # Sixteen verified rows over a sliding cache: four waves per group (Citri Muse 0.5.8).
++        kernel, waves = 'muse_prompt_attention4', 4 if @batch == 16 && !ring.zero? && !tree_inputs.empty?
+         # Short batches build the queries in registers.
+         # The drafter's 4-wave kernels keep #2's measured scope (8 waves).
+         # Prompt batches over a full cache use one kernel with every driver.
+@@ -576,7 +579,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+           count = [slots, @batch-first].min
+           params = [q, k, v, partial, pos, heads_total, kvheads, tiles, split, ring, window, first, @batch, noncausal? ? 1 : 0, *tree_inputs]
+           # Up to eight tokens, a short kernel's wave covers two query heads.
+-          head_groups = heads_total/prompt_attention_waves/(@batch <= 8 ? 2 : 1)
++          head_groups = heads_total/waves/(@batch <= 8 ? 2 : 1)
+           @prompt_dispatches << [kernel, params.fill(0, params.size...16).pack('L16'), [tiles, head_groups], (count+15)/16]
+           # Op 31 merges a head's few splits in one workgroup. Short batches
+           # (verification, the drafter) split 16 ways and keep op 13.
+diff --git a/shaders/muse_verify_int8.comp b/shaders/muse_verify_int8.comp
+index 8c102b6..dac01ea 100644
+--- a/shaders/muse_verify_int8.comp
++++ b/shaders/muse_verify_int8.comp
+@@ -8,17 +8,16 @@
+ #extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
+ #extension GL_EXT_control_flow_attributes : require
+ // Muse Glimmer projection of up to 16 token rows (DFlash2 verification and
+-// the drafter's block) on int8 matrix instructions, reading each weight
+-// once. Weights are INT4 with one scale and offset per 256 (Q4_K with
++// the drafter's block) on int8 matrix instructions.
++// Weights are INT4 with one scale and offset per 256 (Q4_K with
+ // uniform sub-scales), activations int8 with one scale per token, as in
+ // muse_matrix_int8: a 256-column group's exact int32 sums fold into FP32
+ // with the group's factors and the activations' code sums.
+ //
+ // A workgroup owns one 16-row tile and all 16 token columns; its KSPLIT
+-// waves32 take alternate 256-column groups, so that the four groups that
+-// share a row's 128-byte cache lines are read by four waves of the same
+-// workgroup at about the same time (one wave reading them in turn loses
+-// the lines in between). Lane l
++// waves split the work in pairs of 256-column groups. For each row,
++// lanes 0..15 read the even blocks and lanes 16..31 the odd blocks.
++// Exchanging words between lanes 16 apart restores block order. Lane l
+ // builds the int8 A operand of tile row l%16 in registers from that row's
+ // blocks in the strip (lanes 16..31 hold the same rows, as the A
+ // layout repeats them), without shared memory, so that registers alone
+@@ -69,19 +68,21 @@ void main() {
+     uint weight=weight_row(row,base), strip_row=weight%16, strip=base+weight/16*(blocks*66);
+     // Lane l's factors are row l%16's; its code sums token l%16's.
+     MAT(float,gl_MatrixUseAccumulator) acc=MAT(float,gl_MatrixUseAccumulator)(0.0);
+-    // Pairs of groups: lanes under 16 load group 2u's words of their row,
+-    // lanes 16..31 group 2u+1's, and they swap, so no load repeats; the
+-    // waves take alternate pairs, so that a workgroup reads eight
+-    // consecutive groups (two whole cache lines per row) at a time.
++    // Each half-wave loads four blocks per group, but owns the factors
++    // and activation sums for just one group of the pair.
+     uint half_index=lane/16;
+     for(uint pair=wave;2*pair<groups;pair+=KSPLIT) {
+         uint mine_g=min(2*pair+half_index,groups-1);
+         uint loaded[4][8];
+         [[unroll]] for(uint b=0;b<8;b++) {
+-            uvec4 q=weight_quads[strip/4+(8*mine_g+b)*16+strip_row];
++            // For an unpaired last group, repeat its loads and skip h=1 below.
++            uint group=min(2*pair+b/4,groups-1);
++            uint block=2*(b%4)+half_index;
++            uvec4 q=weight_quads[strip/4+(8*group+block)*16+strip_row];
+             [[unroll]] for(uint m=0;m<4;m++) loaded[m][b]=q[m];
+         }
+-        vec2 own_factors=unpackHalf2x16(private_words[strip+blocks*64+16*mine_g+strip_row]);
++        // Exchange both FP16 factors in one word before expanding them.
++        uint bits=private_words[strip+blocks*64+16*mine_g+strip_row];
+         // Token l%16's code sums of group mine_g.
+         uint at=packed!=0 ? p.qx+mine_g*1152+1024+8*row : p.qx+(row*blocks+8*mine_g)*10+9, step=packed!=0 ? 1 : 10;
+         int own_total=0;
+@@ -91,10 +92,12 @@ void main() {
+             if(g>=groups) break;
+             uint words[4][8];
+             [[unroll]] for(uint m=0;m<4;m++) [[unroll]] for(uint b=0;b<8;b++) {
+-                uint other=subgroupShuffleXor(loaded[m][b],16);
+-                words[m][b]=half_index==h ? loaded[m][b] : other;
++                uint own=loaded[m][4*h+b/2];
++                uint other=subgroupShuffleXor(own,16);
++                words[m][b]=half_index==b%2 ? own : other;
+             }
+-            vec2 factors_h=half_index==h ? own_factors : vec2(subgroupShuffleXor(own_factors.x,16),subgroupShuffleXor(own_factors.y,16));
++            uint partner=subgroupShuffleXor(bits,16);
++            uint factor_bits=half_index==h ? bits : partner;
+             int total_h=half_index==h ? own_total : subgroupShuffleXor(own_total,16);
+             MAT(int8_t,gl_MatrixUseB) xb[GROUP/16];
+             [[unroll]] for(uint ks=0;ks<GROUP/16;ks++) {
+@@ -112,7 +115,7 @@ void main() {
+             }
+             float group_total=float(total_h);
+             [[unroll]] for(uint i=0;i<8;i++) {
+-                vec2 f=vec2(subgroupShuffle(factors_h.x,2*i+lane/16),subgroupShuffle(factors_h.y,2*i+lane/16));
++                vec2 f=unpackHalf2x16(subgroupShuffle(factor_bits,2*i+lane/16));
+                 acc[i]+=f.x*float(sums[i])+f.y*group_total;
+             }
+         }

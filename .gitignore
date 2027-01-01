@@ -15,3 +15,6 @@ mistral-5-nano-95b/pyroclast/
 mistral-5-nano-95b/weights/
 minicpm5-15b/build/
 minicpm5-15b/models/
+ajax-9b/llama.cpp/
+ajax-9b/weights/
+ajax-9b/merge/

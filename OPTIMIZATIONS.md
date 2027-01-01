@@ -1,8 +1,16 @@
 # Everything that made these models faster
 
-One list for Qwen4 35B, Muse Glimmer 1.5 30B and Mistral 5 Nano 95B on one stock RX 7900 XTX, and MiniCPM5 15B on NVIDIA cards. How the current setups compare with the previous ones is [at the end](#against-the-previous-setups).
+One list for Ajax 9B, Qwen4 35B, Muse Glimmer 1.5 30B and Mistral 5 Nano 95B on one stock RX 7900 XTX, and MiniCPM5 15B on NVIDIA cards. How the current setups compare with the previous ones is [at the end](#against-the-previous-setups).
 
 Each row was measured on its own, before and after that one change. The rows do not add up: they speed up different things, and some belong to an engine we have since replaced.
+
+## Ajax 9B
+
+| What | How it works | Gain | Measured on | Where |
+|---|---|---:|---|---|
+| Adapter merged into the weights | The author ships the training as an adapter that is multiplied for every token. We add it to the 16-bit weights once and write 8 bits again | **+59%** | code, T=0, 174 → 277 tok/s; prose +22%, 144 → 175; reading +43%, 1,931 → 2,752 | [merge.sh](ajax-9b/merge.sh) |
+| 8-bit weights read once for five tokens | A check of four drafts multiplies five columns. Q8_0 was the only common format that read its weights again for each of them | **+15%** | prose, T=0, 175 → 202 tok/s; code +11%, 277 → 307 (together with copies from the chat that agree with the draft head) | [q8.patch](ajax-9b/q8.patch) |
+| Bigger reading batches | 1,024 tokens instead of 512. The next question in the same chat starts 0.2 s later | **+4%** | reading 32.8K tokens, 2,775 → 2,887 tok/s | [run.sh](ajax-9b/run.sh) |
 
 ## Qwen4 35B-A3B
 
@@ -32,6 +40,7 @@ Each row was measured on its own, before and after that one change. The rows do 
 | What | How it works | Gain | Measured on | Where |
 |---|---|---:|---|---|
 | Vulkan engine instead of HIP | A Vulkan engine for this model, with our memory plan | **+56%** | code, T=0, 114.2 → 178.4 | [citri](muse-glimmer-1.5-30b/citri/) |
+| Cheaper checks again | 192 registers instead of 256 when 16 drafts are checked, four attention waves per group (Citri Muse pull request 47) | **+2%** | code, T=0, 278 → 283 tok/s; prose 146 → 148; the same answers word for word | [cheaper-checks.patch](muse-glimmer-1.5-30b/citri/cheaper-checks.patch) |
 | A tree of drafts | 15 proposals branch where the drafter hesitates, and one pass checks them all | **+19%** | prose, T=0, 96.0 → 114.5 tok/s; code +8%, 200.8 → 216.9 | [draft-tree.patch](muse-glimmer-1.5-30b/citri/draft-tree.patch) |
 | Cheaper checks of 16 drafts | A newer Citri by Kazuho Oku checks 16 drafted tokens in about 22 ms and needs less memory; our tree of drafts runs on top | **+27%** | code, T=0, 226 → 287 tok/s; prose +26%, 111 → 140; peak VRAM −3.4 GiB | [citri](muse-glimmer-1.5-30b/citri/) |
 | New chats go on from the system message | A saved state right after it. The server also keeps the last system messages on disk and reads them ahead after a start | **54 → 0.35 s** | first token of a new chat behind a 63K-token system message; 54 → 0.30 s after a restart, once it is read ahead | [system-checkpoint.patch](muse-glimmer-1.5-30b/citri/system-checkpoint.patch), [server.rb](muse-glimmer-1.5-30b/citri/server.rb) |
@@ -56,6 +65,7 @@ The engine is [Pyroclast](https://github.com/AlienTekOrigin/Pyroclast), unmodifi
 
 | What | How it works | Gain | Measured on | Where |
 |---|---|---:|---|---|
+| Pyroclast 0.7.6 instead of 0.6.23 | A new release of the engine | **+20%** | reading 30K tokens, 4,434 → 5,331 tok/s; next question on it 3.4 → 0.6 s; prose +5%, 139 → 146 | [build.sh](mistral-5-nano-95b/build.sh) |
 | Six CPU threads instead of four | The CPU calculates the experts that do not fit on the card | **+19%** | code, T=0, 153 → 182 tok/s; prose +11%, 121 → 134 | [run.sh](mistral-5-nano-95b/run.sh) |
 | More experts on the card | 0.75 GiB of VRAM left free instead of 2, up to 32 experts change places per step, huge pages for the rest in RAM | **+10%** | code, T=0, 182 → 201 tok/s; prose +6%, 132 → 139 | [run.sh](mistral-5-nano-95b/run.sh) |
 

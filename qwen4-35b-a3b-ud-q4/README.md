@@ -4,20 +4,22 @@ Unsloth Dynamic 3.5 **UD-Q4_K_XL**, the original model, with a **500,000-token w
 
 | Average tok/s | This setup | [SC117 with DFlash2](../qwen4-35b-a3b-sc117/citri/) |
 |---|---:|---:|
-| **Code** | **288** | 466 |
-| **English prose** | **200** | 288 |
-| **Reading a 32.8K-token prompt** | **6,436** | 4,976 |
-| New chat behind a 55K-token system message, high reasoning | 179 | not the same test |
+| **Code** | **297** | 466 |
+| **English prose** | **203** | 288 |
+| **Reading a 32.8K-token prompt** | **6,920** | 4,976 |
+| New chat behind a 55K-token system message, high reasoning | 184 | not the same test |
 | Window | 500K | 450K |
 | Model file | 25.1 GB, 4-bit, original | 15.5 GB, 3-bit, uncensored |
 
-29 December 2026, one run, stock card, one user, T=0. Code is seven tasks (Python, Rust, Java, JSON and a file edit), prose is three, up to 400 tokens each (one edit: 606), no thinking, server-side rates weighted by tokens. The SC117 column is the same test on 28 December, two runs. [Raw results](results/common-test.jsonl).
+1 January 2027, two runs, stock card, one user, T=0. Code is seven tasks (Python, Rust, Java, JSON and a file edit), prose is three, up to 400 tokens each (one edit: 606), no thinking, server-side rates weighted by tokens. The SC117 column is the same test on 28 December, two runs. [Raw results](results/common-test.jsonl).
 
-**Four long tasks:** a 3D game, a product page, a free choice and a pool table with real physics, each as one HTML file. High reasoning, T=1, one try each, no token limit: **200 tok/s on average over 160,697 tokens**, 13 min 24 s for all four.
+**Newest: Pyroclast 0.7.6 instead of 0.6.23.** On the same day the old one gave 280 in code, 203 in prose and 6,425 in reading ([one run](results/common-test-0.6.23.jsonl)). On 280 tool-calling tasks both gave 232 right answers.
+
+**Four long tasks,** 29 December, Pyroclast 0.6.23: a 3D game, a product page, a free choice and a pool table with real physics, each as one HTML file. High reasoning, T=1, one try each, no token limit: **200 tok/s on average over 160,697 tokens**, 13 min 24 s for all four.
 
 **Pick this one** if you want the original model in 4 bits, or if you mostly read long prompts. **Pick [SC117](../qwen4-35b-a3b-sc117/citri/)** for speed. We have not compared the quality of the two files.
 
-A code hidden in the 32.8K-token prompt came back right, first token after 5.1 s. Peak VRAM in this test was **23.3 GiB**. We have not filled the whole window yet.
+A code hidden in the 32.8K-token prompt came back right, first token after 4.7 s. Peak VRAM in this test was **23.3 GiB**. We have not filled the whole window yet.
 
 ## Needs
 
@@ -29,16 +31,16 @@ A code hidden in the 32.8K-token prompt came back right, first token after 5.1 s
 ## Build and launch
 
 ```bash
-bash build.sh      # Pyroclast 0.6.23 at a fixed commit, needs Rust
+bash build.sh      # Pyroclast 0.7.6 at a fixed commit, needs Rust
 bash download.sh   # the model and the n-gram table, checked by SHA-256
 bash run.sh        # http://127.0.0.1:8080/v1, ready after about 36 s
 ```
 
 The table is the same file as in our [SC117 setup](../qwen4-35b-a3b-sc117/), so it is not downloaded twice if both use the same `MODELS` folder. `run.sh` pins the engine to six cores; on another CPU set `CPUS` and `THREADS`. If a display runs on the same card, set `RESERVE=2`. Set 500000 in your client too.
 
-The numbers above come from our own build of this commit. It also contains experimental switches, and all of them were off. We have not measured a build made with these scripts yet.
+The numbers above come from our own build of this commit, without changes. We have not measured a build made with these scripts yet.
 
-## What we tried
+## What we tried on 0.6.23
 
 | Setting | Result |
 |---|---|
