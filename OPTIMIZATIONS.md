@@ -10,6 +10,7 @@ Each row was measured on its own, before and after that one change. The rows do 
 |---|---|---:|---|---|
 | Adapter merged into the weights | The author ships the training as an adapter that is multiplied for every token. We add it to the 16-bit weights once and write 8 bits again | **+59%** | code, T=0, 174 → 277 tok/s; prose +22%, 144 → 175; reading +43%, 1,931 → 2,752 | [merge.sh](ajax-9b/merge.sh) |
 | 8-bit weights read once for five tokens | A check of four drafts multiplies five columns. Q8_0 was the only common format that read its weights again for each of them | **+15%** | prose, T=0, 175 → 202 tok/s; code +11%, 277 → 307 (together with copies from the chat that agree with the draft head) | [q8.patch](ajax-9b/q8.patch) |
+| Wide batches in FP16 on the matrix units | From 96 tokens on, weights and inputs become FP16 in shared memory and go through the 16×16×16 instructions of RDNA3 instead of byte products | **+12%** | reading 32.8K tokens, 2,883 → 3,225 tok/s; code unchanged | [q8.patch](ajax-9b/q8.patch) |
 | Bigger reading batches | 1,024 tokens instead of 512. The next question in the same chat starts 0.2 s later | **+4%** | reading 32.8K tokens, 2,775 → 2,887 tok/s | [run.sh](ajax-9b/run.sh) |
 
 ## Qwen4 35B-A3B

@@ -5,7 +5,7 @@ Our best setup for each model on one stock **RX 7900 XTX · 24 GB · Linux**. No
 | Model | Code, tok/s | Prose, tok/s | Reading a 30K prompt, tok/s | Context | Peak VRAM |
 |---|---:|---:|---:|---:|---:|
 | **[Qwen4 35B](qwen4-35b-a3b-sc117/citri/)** | **466** | **288** | 4,976 | 450K | 19.1 GiB |
-| **[Ajax 9B](ajax-9b/)** | **308** | **202** | 2,887 | 262K | 13.6 GiB |
+| **[Ajax 9B](ajax-9b/)** | **307** | **196** | 3,215 | 262K | 13.6 GiB |
 | **[Qwen4 35B, new Unsloth 4-bit](qwen4-35b-a3b-ud-q4/)** ² | **297** | **203** | 6,920 | 500K | 23.3 GiB |
 | **[Muse Glimmer 1.5 30B](muse-glimmer-1.5-30b/)** | **283** | **148** | 1,320 | 500K | 19.9 GiB |
 | **[Mistral 5 Nano 95B](mistral-5-nano-95b/)** ² | **206** | **146** | 5,331 | 500K | 23.6 GiB |
@@ -13,7 +13,7 @@ Our best setup for each model on one stock **RX 7900 XTX · 24 GB · Linux**. No
 | **[Inkling 2 Mini](inkling-2-mini/)** | 161 ¹ | | 2,083 ¹ | 697K | 24.0 GiB |
 | **[MiniCPM5 15B](minicpm5-15b/)**, NVIDIA cards ³ | 229 | 170 | 3,556 | 524K | 10.9 GiB |
 
-Measured on 1 January 2027: Ajax (one run, repeated three times within 1%), the Unsloth 4-bit Qwen4, Glimmer and Mistral (two runs each). Qwen4 on 28 December (two runs), Qwen3.8 on the 22nd. One user, T=0, English. Code is the average of seven tasks (Python, Rust, Java, JSON and a file edit), prose of three. Glimmer thinks before it answers, and that is included; the others answer directly. Glimmer's code rate [changes with the date](muse-glimmer-1.5-30b/): the build of 26 December gave 287 that day and 254 the next. Raw results: [Qwen4](qwen4-35b-a3b-sc117/citri/results/), [Glimmer](muse-glimmer-1.5-30b/citri/common-test.jsonl), [Qwen3.8](qwen3.8-27b/speed.jsonl).
+Measured on 1 January 2027: Ajax (one run), the Unsloth 4-bit Qwen4, Glimmer and Mistral (two runs each). Qwen4 on 28 December (two runs), Qwen3.8 on the 22nd. One user, T=0, English. Code is the average of seven tasks (Python, Rust, Java, JSON and a file edit), prose of three. Glimmer thinks before it answers, and that is included; the others answer directly. Glimmer's code rate [changes with the date](muse-glimmer-1.5-30b/): the build of 26 December gave 287 that day and 254 the next. Raw results: [Qwen4](qwen4-35b-a3b-sc117/citri/results/), [Glimmer](muse-glimmer-1.5-30b/citri/common-test.jsonl), [Qwen3.8](qwen3.8-27b/speed.jsonl).
 
 ¹ An older test: the median of four short mixed prompts, and reading a 128K prompt. Do not compare it with the other rows.
 

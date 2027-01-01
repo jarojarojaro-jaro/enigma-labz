@@ -2,7 +2,7 @@
 # OpenAI-compatible server on http://127.0.0.1:8080/v1. PORT, CTX, CPUS, CACHE_RAM (MiB) and VISION=1 (pictures, 1.1 GiB more) can be set.
 set -euo pipefail
 cd "$(dirname "$0")"
-export GGML_HIP_K047=1 GGML_HIP_K012=1 GGML_HIP_FA_D256_VAR=83
+export GGML_HIP_K047=1 GGML_HIP_K012=1 GGML_HIP_FA_D256_VAR=83 GGML_HIP_Q8_WMMA=1
 # Recorded PM4 command buffers. Keep these four together: PM4=1 without WA=2 can reset the GPU. PM4=0 is the safe fallback.
 export GGML_HIP_PM4=${PM4:-1} GGML_HIP_PM4_WA=2 GGML_HIP_PM4_GUARD=1 HSA_USE_SVM=0
 export GGML_HIP_PM4_MIN_DISPATCH=16 GGML_HIP_PM4_LAZY_EXEC=1
