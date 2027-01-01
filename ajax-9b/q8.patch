@@ -15,7 +15,7 @@ index c7441284e..d079a06ad 100644
      ggml_cuda_mul_mat_cublas(ctx, src0, src1, dst);
 diff --git a/ggml/src/ggml-cuda/mmq-q8-wmma.cu b/ggml/src/ggml-cuda/mmq-q8-wmma.cu
 new file mode 100644
-index 000000000..bcf513296
+index 000000000..95b62bf06
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/mmq-q8-wmma.cu
 @@ -0,0 +1,223 @@
@@ -54,10 +54,11 @@ index 000000000..bcf513296
 +#endif
 +}
 +
-+// Two int8 to FP16, scaled. Byte b ^ 0x80 under 0x64 is the FP16 number 1024 + (b + 128) exactly, so (v - 1152)*d = b*d, rounded once.
-+static __device__ __forceinline__ wf16x2 q8_wmma_pair(const uint32_t bytes, const uint32_t sel, const wf16x2 d, const wf16x2 bias) {
++// Two int8 to FP16, scaled. Byte b ^ 0x80 under 0x64 is the FP16 number 1024 + (b + 128) exactly, so v - 1152 = b exactly and
++// only the product with d is rounded. One fused v*d - 1152*d would round 1152*d first: an error of up to a quarter step of the quant.
++static __device__ __forceinline__ wf16x2 q8_wmma_pair(const uint32_t bytes, const uint32_t sel, const wf16x2 d) {
 +#ifdef GGML_Q8_WMMA_GFX11
-+    return __builtin_elementwise_fma(__builtin_bit_cast(wf16x2, __builtin_amdgcn_perm(0x64646464u, bytes, sel)), d, bias);
++    return (__builtin_bit_cast(wf16x2, __builtin_amdgcn_perm(0x64646464u, bytes, sel)) - wf16(1152.0f))*d;
 +#else
 +    return d;
 +#endif
@@ -65,11 +66,10 @@ index 000000000..bcf513296
 +
 +static __device__ __forceinline__ wf16x8 q8_wmma_dequant(const uint32_t lo, const uint32_t hi, const wf16 d) {
 +    const wf16x2 d2 = {d, d};
-+    const wf16x2 b2 = d2 * wf16(-1152.0f);
-+    const wf16x2 p0 = q8_wmma_pair(lo ^ 0x80808080u, 0x04010400u, d2, b2);
-+    const wf16x2 p1 = q8_wmma_pair(lo ^ 0x80808080u, 0x04030402u, d2, b2);
-+    const wf16x2 p2 = q8_wmma_pair(hi ^ 0x80808080u, 0x04010400u, d2, b2);
-+    const wf16x2 p3 = q8_wmma_pair(hi ^ 0x80808080u, 0x04030402u, d2, b2);
++    const wf16x2 p0 = q8_wmma_pair(lo ^ 0x80808080u, 0x04010400u, d2);
++    const wf16x2 p1 = q8_wmma_pair(lo ^ 0x80808080u, 0x04030402u, d2);
++    const wf16x2 p2 = q8_wmma_pair(hi ^ 0x80808080u, 0x04010400u, d2);
++    const wf16x2 p3 = q8_wmma_pair(hi ^ 0x80808080u, 0x04030402u, d2);
 +    return {p0[0], p0[1], p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]};
 +}
 +
