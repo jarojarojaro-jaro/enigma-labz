@@ -47,7 +47,7 @@ The engine is unmodified, these are settings.
 
 * **Six CPU threads instead of four:** code 153 → 182, prose 121 → 134.
 * **More experts in VRAM:** 0.75 GiB left free instead of 2, so 5,308 experts fit instead of 4,906. Together with the next two: code 182 → 201, prose 132 → 139.
-* **Up to 64 experts change places per step** (32 until December), so the card follows the topic faster.
+* **Up to 32 experts change places per step,** so the card follows the topic faster.
 * **Huge pages** for the 46 GiB of experts in RAM.
 
 We also tried DFlash2 drafting in another engine (109 tok/s in code, no better than the model's own draft head there) and several HIP settings (no change).
