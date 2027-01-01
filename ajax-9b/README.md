@@ -24,7 +24,7 @@ bash merge.sh    # downloads the parts, makes the merged Q8_0 file and checks it
 bash run.sh      # http://127.0.0.1:8080/v1, VISION=1 for pictures
 ```
 
-The numbers in the right column come from our own build of the same sources. An earlier build made with this `build.sh` gave the same speed. We made the merged file with the same two Python programs step by step, not with `merge.sh` in one go. The server has no web page, only the API.
+The numbers in the right column come from our own build of the same sources; a build made with this `build.sh` gave 307, 202 and 3,208. We made the merged file with the same two Python programs step by step, not with `merge.sh` in one go. The server has no web page, only the API.
 
 ## What we changed
 
