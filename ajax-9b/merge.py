@@ -28,7 +28,7 @@ def add(cls):
                 rank=L[p[0]][0].shape[0]; d=[lazy(L[m][1].float())@lazy(L[m][0].float()) for m in p]; d=torch.cat(d) if len(d)>1 else d[0]
                 assert d.shape==t.shape,(n,d.shape,t.shape)
                 used.update(p); t=t.float()+d*(alpha/rank)
-            yield n,t
+                yield n,t   # only what the adapter changes, layout.py takes the rest from the author's file
     cls.modify_tensors=new
 from conversion.qwen import Qwen3_5TextModel
 add(Qwen3_5TextModel)

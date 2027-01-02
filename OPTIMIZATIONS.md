@@ -13,6 +13,13 @@ Each row was measured on its own, before and after that one change. The rows do 
 | Wide batches in FP16 on the matrix units | From 96 tokens on, weights and inputs become FP16 in shared memory and go through the 16×16×16 instructions of RDNA3 instead of byte products | **+11%** | reading 32.8K tokens, 2,883 → 3,206 tok/s; writing unchanged | [q8.patch](ajax-9b/q8.patch) |
 | Bigger reading batches | 1,024 tokens instead of 512. The next question in the same chat starts 0.2 s later | **+4%** | reading 32.8K tokens, 2,775 → 2,887 tok/s | [run.sh](ajax-9b/run.sh) |
 
+## Agent-Venus 35B and Agnes 3.1 Flash
+
+| What | How it works | Gain | Measured on | Where |
+|---|---|---:|---|---|
+| The base model's draft head | A model trained further can carry a draft head that no longer fits it. The current head of Qwen4 guesses 3.1 tokens per step for Venus instead of 2.0 | **+21%** | Venus, code, T=0, 230 → 277 tok/s; prose +10%, 172 → 188 | [draft-head.py](agent-venus-35b/draft-head.py) |
+| Experts on the card have no copy in RAM | The n-gram table is read from the SSD, and a chat in 8 bits leaves room for experts that live in VRAM only | **45 → 11 GB of RAM** | Venus: code -2%, reading -12%; Agnes: code the same, reading -13% | [run.sh](agent-venus-35b/run.sh) |
+
 ## Qwen4 35B-A3B
 
 | What | How it works | Gain | Measured on | Where |

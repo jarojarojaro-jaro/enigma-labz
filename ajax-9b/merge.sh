@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Makes weights/ajax-merged-Q8_0.gguf: the author's adapter added to the 16-bit weights, then Q8_0, in the layout of the author's own Q8_0 file.
-# Downloads 11 GB and streams 19 GB more without storing it. Needs 31 GB of disk while it runs, 11 GB after, uv, git and about 8 GB of RAM.
+# Downloads 11 GB and streams 19 GB more without storing it. Needs 31 GB of disk while it runs, 11 GB after, uv, git and about 6 GB of RAM.
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p weights merge; w=$PWD/weights

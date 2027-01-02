@@ -26,6 +26,17 @@ bash run.sh      # http://127.0.0.1:8080/v1, VISION=1 for pictures
 
 The numbers in the right column come from our own build of the same sources; a build made with this `build.sh` gave 307, 202 and 3,208. We made the merged file with the same two Python programs step by step, not with `merge.sh` in one go. The server has no web page, only the API.
 
+## On a 16 GB RX 6900 XT or 6800 XT
+
+| Average tok/s, RX 6900 XT | Stock llama.cpp, 64K window | This setup, 262K window |
+|---|---:|---:|
+| **Code** | 86 | **171** |
+| **English prose** | 62 | **109** |
+| **Reading a 32.8K-token prompt** | 1,266 | **1,669** |
+| Peak VRAM | 12.3 GiB | **13.8 GiB** |
+
+Stock llama.cpp with the 8-bit file and the adapter does not start with the full window on 16 GB. An RX 6800 XT gave 156, 97 and 1,236 with this setup. Same test, 2 January 2027, one run, rented PCs. Build with `GPU=gfx1030 bash build.sh` and start with `PM4=0 bash run.sh`; the RX 6900 XT numbers are from this `run.sh` with a binary we built from the same sources. These cards have no matrix units, and writing uses 97% of their memory speed.
+
 ## What we changed
 
 * **Reading +11%: wide batches in FP16 on the matrix units.** Weights and inputs are turned into FP16 in shared memory and multiplied with the 16×16×16 instructions of RDNA3, from 96 tokens on. Same build, switch off and on (`GGML_HIP_Q8_WMMA`): reading 2,883 → 3,206 tok/s (+11%), code 307 → 307, prose 202 → 202. Perplexity on WikiText 7.245 → 7.250, error ±0.09. The first version of 1 January, online for about an hour, rounded the weights twice and wrote prose at 196: if you built it, pull and build again. With that version 214 of 280 tool-calling answers were right against 209 before. Part of [`q8.patch`](q8.patch).

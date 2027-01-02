@@ -1,0 +1,13 @@
+{"kind": "warm", "task": "warm", "prompt": 18, "read": 18, "prefill": 27.4, "out": 3, "decode": 29.4, "head": "Hello!"}
+{"kind": "warm", "task": "warm", "prompt": 18, "read": 4, "prefill": 16.6, "out": 3, "decode": 64.6, "head": "Hello!"}
+{"kind": "code", "task": "python", "prompt": 34, "read": 34, "prefill": 51.8, "out": 400, "decode": 117.6, "head": "```python\n\"\"\"\nThread-safe LRU cache with TTL expiry.\n\nThis m"}
+{"kind": "code", "task": "python", "prompt": 38, "read": 38, "prefill": 236.8, "out": 400, "decode": 131.9, "head": "Here is a Python script that reads a CSV file, groups transa"}
+{"kind": "code", "task": "rust", "prompt": 34, "read": 34, "prefill": 220.9, "out": 400, "decode": 124.8, "head": "Here is a complete, self-contained Rust implementation of an"}
+{"kind": "code", "task": "java", "prompt": 34, "read": 34, "prefill": 214.4, "out": 400, "decode": 121.1, "head": "```java\nimport java.time.Instant;\nimport java.time.ZoneId;\ni"}
+{"kind": "code", "task": "json", "prompt": 37, "read": 37, "prefill": 227.6, "out": 400, "decode": 174.0, "head": "```json\n[\n  {\n    \"id\": 1001,\n    \"name\": \"Elena Rodriguez\","}
+{"kind": "code", "task": "json", "prompt": 38, "read": 38, "prefill": 234.2, "out": 400, "decode": 164.4, "head": "{\n  \"openapi\": \"3.0.3\",\n  \"info\": {\n    \"title\": \"Small Todo"}
+{"kind": "code", "task": "edit", "prompt": 588, "read": 588, "prefill": 1178.6, "out": 588, "decode": 385.9, "head": "```python\n\"\"\"A small thread-safe LRU cache with per-entry ex"}
+{"kind": "prose", "task": "en", "prompt": 38, "read": 38, "prefill": 233.5, "out": 400, "decode": 82.1, "head": "Elias Thorne had kept the Blackwood Light for forty years, l"}
+{"kind": "prose", "task": "en", "prompt": 36, "read": 36, "prefill": 230.7, "out": 400, "decode": 107.9, "head": "A **B-tree** (Balanced Tree) is the fundamental data structu"}
+{"kind": "prose", "task": "en", "prompt": 31, "read": 31, "prefill": 188.7, "out": 400, "decode": 106.0, "head": "Here is a plain-language explanation of how fixed and variab"}
+{"kind": "prefill", "task": "cold", "prompt": 32801, "read": 32801, "prefill": 1236.3, "out": 7, "decode": 77.2, "head": "GREEN-7315", "ok": true}

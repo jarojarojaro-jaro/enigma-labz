@@ -1,0 +1,11 @@
+{"kind": "fill", "prompt": 200346, "cached": 0, "ttft": 93.16, "out": 7, "decode": 81.8, "head": "GREEN-7315", "ok": true}
+{"kind": "code", "prompt": 200359, "cached": 184322, "ttft": 11.28, "out": 400, "decode": 159.6, "head": "```python\n\"\"\"\nttl_lru_cache.py \u2014 A thread-safe LRU cache wit"}
+{"kind": "code", "prompt": 200363, "cached": 184322, "ttft": 11.08, "out": 400, "decode": 181.0, "head": "```python\n#!/usr/bin/env python3\n\"\"\"Read a CSV of transactio"}
+{"kind": "code", "prompt": 200359, "cached": 184322, "ttft": 11.29, "out": 400, "decode": 163.8, "head": "```rust\nuse std::ops::RangeInclusive;\n\n#[derive(Debug, Clone"}
+{"kind": "code", "prompt": 200359, "cached": 184322, "ttft": 11.13, "out": 400, "decode": 170.2, "head": "```java\nimport java.util.Map;\nimport java.util.Set;\nimport j"}
+{"kind": "code", "prompt": 200362, "cached": 184322, "ttft": 11.07, "out": 400, "decode": 182.3, "head": "```json\n[\n  {\"id\": 1, \"name\": \"Alice Nakamura\", \"email\": \"al"}
+{"kind": "code", "prompt": 200363, "cached": 184322, "ttft": 11.07, "out": 400, "decode": 203.1, "head": "```json\n{\n  \"openapi\": \"3.0.3\",\n  \"info\": {\n    \"title\": \"To"}
+{"kind": "code", "prompt": 200922, "cached": 184322, "ttft": 11.52, "out": 1200, "decode": 165.6, "head": "# llama.cpp Memory / KV Cache Developer Guide\n\n---\n\n## 1. Ke"}
+{"kind": "prose", "prompt": 200363, "cached": 184322, "ttft": 11.1, "out": 400, "decode": 108.3, "head": "# The Keeper and the Light Below\n\nMarek had kept the Cape So"}
+{"kind": "prose", "prompt": 200361, "cached": 184322, "ttft": 10.91, "out": 400, "decode": 127.2, "head": "# How a B-Tree Index Works\n\n## Node Layout\n\nA B-tree node is"}
+{"kind": "prose", "prompt": 200356, "cached": 184322, "ttft": 11.06, "out": 400, "decode": 130.4, "head": "The user's actual question is about fixed and variable rate "}
