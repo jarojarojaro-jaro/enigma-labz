@@ -4,13 +4,21 @@ Qwen4 35B that runs eight of its forty layers twice. 4 bits, a 500K window, 11 G
 
 | Average tok/s | 45 GB of RAM | 11 GB of RAM |
 |---|---:|---:|
-| **Code** | **254** | 252 |
-| **English prose** | **168** | 161 |
+| **Code** | 254 | **258** |
+| **English prose** | **168** | 163 |
 | **Reading a 33K-token prompt** | **5,871** | 5,102 |
 
-One stock 24 GB card, 2 January 2027, one run each, T=0, no thinking, one user. Code is seven tasks (Python, Rust, Java, JSON and a file edit), prose is three, up to 400 tokens per answer, averaged over tokens. With 55K tokens in the window it writes 134 tok/s. A code hidden in the 33K prompt came back right. [Raw results](results/) are for the 11 GB setup.
+One stock 24 GB card, 2 January 2027, one run with 45 GB, the median of four with 11 GB (code 252 to 258), T=0, no thinking, one user. Code is seven tasks (Python, Rust, Java, JSON and a file edit), prose is three, up to 400 tokens per answer, averaged over tokens. With 55K tokens in the window it writes 134 tok/s. A code hidden in the 33K prompt came back right. [Raw results](results/) are for the 11 GB setup.
 
-VRAM is **23.8 GiB**: the engine fills the card with experts, whatever the length of the chat. We have not filled the whole 500K window.
+VRAM is **23.8 GiB**: the engine fills the card with experts, whatever the length of the chat.
+
+| With 255K tokens in the window, tok/s | Fresh chat | 255K |
+|---|---:|---:|
+| Code | 258 | **205** |
+| English prose | 163 | **132** |
+| Reading the last 32K tokens | 5,102 | **4,745** |
+
+A code hidden in the middle of those 255K tokens came back right. One run, [raw](results/long-window.jsonl). We have not filled the whole 500K window.
 
 ## Needs
 

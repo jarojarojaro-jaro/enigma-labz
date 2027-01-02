@@ -9,7 +9,7 @@ Our best setup for each model on one stock **RX 7900 XTX · 24 GB · Linux**. No
 | **[Qwen4 35B, new Unsloth 4-bit](qwen4-35b-a3b-ud-q4/)** ² | **297** | **203** | 6,920 | 500K | 23.3 GiB |
 | **[Muse Glimmer 1.5 30B](muse-glimmer-1.5-30b/)** | **291** | **150** | 1,319 | 500K | 19.9 GiB |
 | **[Agent-Venus 35B](agent-venus-35b/)** ⁴ | **275** | **188** | 6,256 | 500K | 23.8 GiB |
-| **[Agnes 3.1 Flash](agnes-3.1-flash/)** ⁴ | **252** | **161** | 5,102 | 500K | 23.8 GiB |
+| **[Agnes 3.1 Flash](agnes-3.1-flash/)** ⁴ | **258** | **163** | 5,102 | 500K | 23.8 GiB |
 | **[Mistral 5 Nano 95B](mistral-5-nano-95b/)** ² | **206** | **146** | 5,331 | 500K | 23.6 GiB |
 | **[Qwen3.8 27B](qwen3.8-27b/)** | **168** | **103** | 872 | 262K | 22.8 GiB |
 | **[Inkling 2 Mini](inkling-2-mini/)** | 161 ¹ | | 2,083 ¹ | 697K | 24.0 GiB |
