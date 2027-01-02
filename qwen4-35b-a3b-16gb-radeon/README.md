@@ -4,14 +4,14 @@ The whole 35B model on a 16 GB card from 2020, with a 256K window.
 
 | Average tok/s | RX 6900 XT | RX 6800 XT ¹ |
 |---|---:|---:|
-| **Code** | **241** | 220 |
-| **English prose** | **160** | 152 |
-| **Reading a 33K-token prompt** | **2,413** | 1,410 |
+| **Code** | **234** | 224 |
+| **English prose** | **161** | 149 |
+| **Reading a 33K-token prompt** | **2,396** | 1,360 |
 | With 200K tokens in the window: code / prose | 172 / 121 | |
 | Reading those 200K tokens | 2,151 | |
 | Peak VRAM | 15.4 GiB | 15.7 GiB |
 
-2 January 2027, stock cards on rented Linux PCs, one run each, T=0, no thinking, one user. Code is seven tasks (Python, Rust, Java, JSON and a file edit), prose is three, up to 400 tokens per answer, averaged over tokens. A hidden code came back right at 33K and at 200K tokens. [Raw results](results/).
+2 January 2027, stock cards on rented Linux PCs, one run of this `run.sh` on each, T=0, no thinking, one user. Code is seven tasks (Python, Rust, Java, JSON and a file edit), prose is three, up to 400 tokens per answer, averaged over tokens. A hidden code came back right at 33K and at 200K tokens. [Raw results](results/).
 
 ¹ That PC had 5 GB of RAM. Chats of 55K tokens worked, reading 100K or 200K at once stopped the engine, because it takes back experts from the SSD while it reads. The RX 6900 XT had 19 GB.
 
@@ -40,9 +40,11 @@ The first start installs [Strata](https://github.com/Niko1221/Strata) and downlo
 * **The model fits whole.** GSQ-RCO IQ3_XXS takes 14 GB on the card. The 21.8 GB n-gram table stays on the SSD, a few rows are read per token.
 * **The chat in 4 bits, the newest 65,536 tokens in VRAM,** the rest in RAM. The whole window in VRAM was slower, 176 in code.
 
+One run per row, and two runs of the last one gave 241 and 234 in code.
+
 Tried without gain: DFlash2 drafting (235 and 144), [Pyroclast](https://github.com/AlienTekOrigin/Pyroclast) 0.7.6 (130 and 94 on the same file), other limits for the draft head.
 
-After a long prompt the next question waits: about 11 s with 200K tokens, because the engine goes on from a state saved every 16K tokens.
+After a long prompt the next question waits: about 7 s with 200K tokens, 11 s before we had the engine save its state more often.
 
 ## Engine and licenses
 

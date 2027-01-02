@@ -14,7 +14,7 @@ Our best setup for each model on one stock **RX 7900 XTX · 24 GB · Linux**. No
 | **[Qwen3.8 27B](qwen3.8-27b/)** | **168** | **103** | 872 | 262K | 22.8 GiB |
 | **[Inkling 2 Mini](inkling-2-mini/)** | 161 ¹ | | 2,083 ¹ | 697K | 24.0 GiB |
 | **[MiniCPM5 15B](minicpm5-15b/)**, NVIDIA cards ³ | 229 | 170 | 3,556 | 524K | 10.9 GiB |
-| **[Qwen4 35B on 16 GB](qwen4-35b-a3b-16gb-radeon/)**, RX 6900 XT ⁵ | 241 | 160 | 2,413 | 262K | 15.4 GiB |
+| **[Qwen4 35B on 16 GB](qwen4-35b-a3b-16gb-radeon/)**, RX 6900 XT ⁵ | 234 | 161 | 2,396 | 262K | 15.4 GiB |
 
 Measured on 2 January 2027: Agent-Venus and Agnes (one run each). On 1 January: Ajax (one run), the Unsloth 4-bit Qwen4, Glimmer and Mistral (two runs each). Qwen4 on 28 December (two runs), Qwen3.8 on the 22nd. One user, T=0, English. Code is the average of seven tasks (Python, Rust, Java, JSON and a file edit), prose of three. Glimmer thinks before it answers, and that is included; the others answer directly. Glimmer's code rate [changes with the date](muse-glimmer-1.5-30b/): the build of 26 December gave 287 that day and 254 the next. Raw results: [Qwen4](qwen4-35b-a3b-sc117/citri/results/), [Glimmer](muse-glimmer-1.5-30b/citri/common-test.jsonl), [Qwen3.8](qwen3.8-27b/speed.jsonl).
 
