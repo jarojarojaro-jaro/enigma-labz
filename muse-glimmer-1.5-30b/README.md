@@ -2,16 +2,16 @@
 
 | Average tok/s | Our HIP setup | Now |
 |---|---:|---:|
-| **Code** | 114 | **283** |
-| **English prose** | 63 | **148** |
-| **Reading a 30K-token prompt** | 758 | **1,320** |
+| **Code** | 114 | **291** |
+| **English prose** | 63 | **150** |
+| **Reading a 30K-token prompt** | 758 | **1,319** |
 | Reading a 119K-token prompt | 631 | **1,029** ¹ |
 
 A new chat behind a 63K-token system message starts in **0.35 s instead of 54 s**.
 
-500,000-token window, one stock 24 GB card, DFlash2 drafting. 1 January 2027, T=0, low reasoning, one user. Code is seven tasks (Python, Rust, Java, JSON and a file edit), prose is three. Up to 800 tokens per answer, reasoning included, server-side rates weighted by tokens. Two runs now, one for HIP. Raw results: [now](citri/common-test.jsonl), [HIP](citri/speed.jsonl), [our previous build on the same day](citri/common-test-1-jan-before.jsonl)
+500,000-token window, one stock 24 GB card, DFlash2 drafting. 2 January 2027, T=0, low reasoning, one user. Code is seven tasks (Python, Rust, Java, JSON and a file edit), prose is three. Up to 800 tokens per answer, reasoning included, server-side rates weighted by tokens. One run now, one for HIP. Raw results: [now](citri/common-test.jsonl), [HIP](citri/speed.jsonl), [our previous build on the same day](citri/common-test-2-jan-before.jsonl)
 
-**Code changes with the date:** Muse gets today's date in its prompt, so every day it writes other answers, and drafts fit some texts better than others. The build of 28 December gave 262 that day and 278 on 1 January. Compare builds only within one day: on 1 January that previous build gave 278 in code, 146 in prose and 1,321 in reading.
+**Code changes with the date:** Muse gets today's date in its prompt, so every day it writes other answers, and drafts fit some texts better than others. The build of 28 December gave 262 that day and 278 on 1 January. The build of 1 January gave 283 that day and 291 on 2 January. Compare builds only within one day: at T=0 the newest build is as fast as the one before it, 291 in code and 150 in prose.
 
 ¹ 26 December, before the faster reading below.
 
@@ -27,7 +27,15 @@ Same prompts and [`bench.py`](bench.py), 26 December, [raw rows](19-dec-test-now
 
 ## What we changed
 
-* **Newest, 1 January: code and prose +2%, same answers.** [`cheaper-checks.patch`](citri/cheaper-checks.patch) brings [pull request 47](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/47) by qkkk8402 from Citri Muse 0.5.8: a check of 16 drafted tokens needs 192 registers instead of 256, and attention runs four waves per group there. Runs new, old, new at T=0: code 278 → 283 tok/s, prose 146 → 148. All ten answers were identical word for word.
+* **Newest, 2 January: about +4% when sampling, nothing changes at T=0.** The seed of a request fixes the random draws for every position in advance. Now the drafter sees those draws before the model checks the tokens, and prefers the candidates that are lucky in them. The draws themselves stay those of the model, so the distribution of the text is the same. A CPU test checks that drafts change no token for a given seed. [`known-draws.patch`](citri/known-draws.patch) brings this from Citri Muse 0.6.0 to our tree of drafts, with weights we fitted on our own recordings (0.6 for the drafter's scores, 0.4 for the draws).
+
+  | 60 answers per temperature, tok/s | Before | Now |
+  |---|---:|---:|
+  | T=1, code / English prose / Polish | 204 / 141 / 85 | **219 / 144 / 87** |
+  | T=0.7, code / English prose / Polish | 216 / 146 / 89 | **226 / 157 / 86** |
+
+  Up to 300 tokens per answer, 5 seeds, same day, [raw](citri/sampling.jsonl). A seed now gives another text than in the old build, and some texts are easier to draft, so single answers went from -43% to +60%. The mean over all 120 pairs is +4.2% with a standard error of 1.6 points. Code at T=1 gained most, +7%. The differences in prose and Polish are within the noise.
+* **1 January: code and prose +2%, same answers.** [`cheaper-checks.patch`](citri/cheaper-checks.patch) brings [pull request 47](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/47) by qkkk8402 from Citri Muse 0.5.8: a check of 16 drafted tokens needs 192 registers instead of 256, and attention runs four waves per group there. Runs new, old, new at T=0: code 278 → 283 tok/s, prose 146 → 148. All ten answers were identical word for word.
 * **28 December: reading +6.3%.** [`newer-citri.patch`](citri/newer-citri.patch) brings four pull requests from Citri Muse, from around its 0.4.2 release, to our build. [20](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/20) and [22](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/22) are by qkkk8402, [13](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/13) and [24](https://github.com/kazuho/citri-museglimmer15-rx7900xtx/pull/24) by unimo-chan.
   * Reading works in tiles of 64 tokens and 4 waves, which take half the shared memory, so several fit on one compute unit (20).
   * A check of 16 drafted tokens waits at one barrier less: 22.8 → 22.0 ms (22).

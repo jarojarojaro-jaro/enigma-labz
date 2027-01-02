@@ -84,10 +84,10 @@ class DraftTreeTest < Minitest::Test
     prompt = [3, 5, 8]
     target = Target.new(prompt)
     out = []
-    s, rng = sampling(temperature), Random.new(seed)
-    anchor = s.sample(DraftTreeTest.row(prompt), rng)
+    s = sampling(temperature)
+    anchor = s.race(DraftTreeTest.row(prompt), seed, prompt.size)
     @drafter = Drafter.new(target, noise, sharp)
-    Q::MuseDFlash.decode(target, @drafter, nil, anchor, count, 10_000, 16, s, rng, Random.new(9), 0.35) { |id| out << id }
+    Q::MuseDFlash.decode(target, @drafter, nil, anchor, count, 10_000, 16, s, seed, Random.new(seed), Random.new(9), 0.35) { |id| out << id }
     [out, target]
   end
 
@@ -105,6 +105,19 @@ class DraftTreeTest < Minitest::Test
     assert_operator target.branched, :>, 20
   end
 
+  # With the draws fixed by the seed, drafts change no token at any temperature.
+  def test_sampled_output_is_the_targets_own
+    [[0.7, 1], [1.0, 2], [1.0, 2**64-1]].each do |temperature, seed|
+      s, tokens = sampling(temperature), [3, 5, 8]
+      600.times { tokens << s.race(DraftTreeTest.row(tokens), seed, tokens.size) }
+      out, target = decode(temperature, 600, seed: seed)
+      assert_equal tokens.drop(3), out
+      plain = broken(:draft, ->(anchor, raw, size, _t, _s, _p, &rest) { initialize(anchor, raw, size, &rest) }) { decode(temperature, 600, seed: seed) }
+      assert_equal out, plain.first
+      puts "T=#{temperature}: #{(600.0/target.rounds).round(2)} tokens per round, #{(600.0/plain.last.rounds).round(2)} without the draws"
+    end
+  end
+
   # Where the drafter is sure, a round goes past the seven depths scored first.
   def test_a_sure_draft_takes_the_other_depths
     out, target = decode(0.0, 600, noise: 0.05, sharp: 20)
@@ -115,10 +128,10 @@ class DraftTreeTest < Minitest::Test
 
   # The check itself: a token found in any row, not in a child, must show.
   def test_following_a_row_of_another_branch_is_caught
-    broken(:follow, lambda do |rows, s, rng|
+    broken(:follow, lambda do |rows, s, seed, position|
       path = [0]
       loop do
-        id = s.sample(rows[path.last], rng)
+        id = s.race(rows[path.last], seed, position+path.size)
         row = (path.last+1...ids.size).find { |i| ids[i] == id }
         return [path, id, s] unless row
         path << row
@@ -189,13 +202,13 @@ class DraftTreeTest < Minitest::Test
 
   # The checks themselves: preferring the tree's own nodes, or reading another row, must show.
   def test_preferring_the_draft_is_caught
-    broken(:follow, lambda do |rows, s, rng|
+    broken(:follow, lambda do |rows, s, seed, position|
       path = [0]
       loop do
         target = s.target(rows[path.last])
         kids = (path.last+1...ids.size).select { |i| parents[i] == path.last && target[ids[i]] }
-        row = kids.first if kids.any? && rng.rand < 0.1
-        id = row ? ids[row] : s.sample(rows[path.last], rng)
+        row = kids.first if kids.any? && rand < 0.1
+        id = row ? ids[row] : s.race(rows[path.last], seed, position+path.size)
         row ||= kids.find { |i| ids[i] == id }
         return [path, id, s] unless row
         path << row
@@ -216,18 +229,17 @@ class DraftTreeTest < Minitest::Test
     s = sampling(temperature)
     prompt = [3, 5, 8]
     seen = Hash.new(0)
-    rng = Random.new(1)
     # The lattice does not depend on what is sampled: reuse a few per history.
     drafts = Hash.new { |h, k| h[k] = Array.new(3) { new_lattice(k) } }
     n.times do |k|
       tokens = prompt.dup
-      tokens << s.sample(cached_row(prompt), rng)
+      tokens << s.race(cached_row(prompt), k, tokens.size)
       while tokens.size < 7
         raw = drafts[tokens.last(3)][k%3]
-        tree = D::Tree.new(tokens.last, raw, 16)
+        tree = D::Tree.for(tokens.last, raw, 16, s, k, tokens.size-1)
         paths = []
         tree.ids.each_with_index { |id, i| paths << (i.zero? ? tokens : paths[tree.parents[i]] + [id]) }
-        path, id, = tree.follow(Lazy.new(paths, method(:cached_row)), s, rng)
+        path, id, = tree.follow(Lazy.new(paths, method(:cached_row)), s, k, tokens.size-1)
         tokens.concat(tree.ids.values_at(*path.drop(1))) << id
       end
       seen[tokens[4, 3]] += 1

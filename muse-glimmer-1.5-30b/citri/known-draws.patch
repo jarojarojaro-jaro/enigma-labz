@@ -1,0 +1,339 @@
+diff --git a/ext/citri/engine/museglimmer15/rx7900xtx/CMakeLists.txt b/ext/citri/engine/museglimmer15/rx7900xtx/CMakeLists.txt
+index c240eea..e4834e6 100644
+--- a/ext/citri/engine/museglimmer15/rx7900xtx/CMakeLists.txt
++++ b/ext/citri/engine/museglimmer15/rx7900xtx/CMakeLists.txt
+@@ -19,8 +19,8 @@ add_subdirectory("${llama_src}" llama EXCLUDE_FROM_ALL)
+ find_package(Vulkan REQUIRED)
+ find_package(OpenMP REQUIRED COMPONENTS C)
+ 
+-add_library(citri_museglimmer15_rx7900xtx MODULE bindings.c compute.c weights.c vocab.c vision.c
+-    "${root}/src/compute.c" "${root}/src/compact.c" "${root}/src/weights.c")
++add_library(citri_museglimmer15_rx7900xtx MODULE bindings.c compute.c weights.c vocab.c vision.c race.c
++    "${root}/src/compute.c" "${root}/src/compact.c" "${root}/src/race.c" "${root}/src/weights.c")
+ set_target_properties(citri_museglimmer15_rx7900xtx PROPERTIES LINKER_LANGUAGE CXX)
+ target_include_directories(citri_museglimmer15_rx7900xtx PRIVATE "${root}/src" "${llama_src}/ggml/src" "${llama_src}/tools/mtmd"
+     "${RUBY_HEADER_DIR}" "${RUBY_ARCH_HEADER_DIR}")
+diff --git a/ext/citri/engine/museglimmer15/rx7900xtx/bindings.c b/ext/citri/engine/museglimmer15/rx7900xtx/bindings.c
+index 1605a47..57ac52e 100644
+--- a/ext/citri/engine/museglimmer15/rx7900xtx/bindings.c
++++ b/ext/citri/engine/museglimmer15/rx7900xtx/bindings.c
+@@ -168,4 +168,5 @@ void Init_citri_museglimmer15_rx7900xtx(void) {
+     citri_init_weights(citri);
+     citri_init_vocab(citri);
+     citri_init_vision(citri);
++    citri_init_race(citri);
+ }
+diff --git a/ext/citri/engine/museglimmer15/rx7900xtx/bindings.h b/ext/citri/engine/museglimmer15/rx7900xtx/bindings.h
+index 9fcfe14..91971e4 100644
+--- a/ext/citri/engine/museglimmer15/rx7900xtx/bindings.h
++++ b/ext/citri/engine/museglimmer15/rx7900xtx/bindings.h
+@@ -13,4 +13,5 @@ void citri_init_compute(VALUE citri);
+ void citri_init_weights(VALUE citri);
+ void citri_init_vocab(VALUE citri);
+ void citri_init_vision(VALUE citri);
++void citri_init_race(VALUE citri);
+ const struct llama_model *citri_vocab_model(VALUE vocab);
+diff --git a/ext/citri/engine/museglimmer15/rx7900xtx/race.c b/ext/citri/engine/museglimmer15/rx7900xtx/race.c
+new file mode 100644
+index 0000000..627e37d
+--- /dev/null
++++ b/ext/citri/engine/museglimmer15/rx7900xtx/race.c
+@@ -0,0 +1,34 @@
++#include "bindings.h"
++#include "race.h"
++
++// draw(row, count, temperature, top_p, min_p, seed, position): the id of the
++// token that wins, from a row of pairs of token and logit.
++static VALUE draw(VALUE self, VALUE row, VALUE count, VALUE temperature, VALUE top_p, VALUE min_p, VALUE seed, VALUE position) {
++    int n = NUM2INT(count);
++    if (n < 1 || n > CITRI_RACE_CANDIDATES) rb_raise(rb_eRangeError, "invalid number of candidates");
++    const CitriCandidate *candidates = citri_buffer_input(row, n * sizeof(CitriCandidate));
++    return UINT2NUM(citri_race_draw(candidates, n, NUM2DBL(temperature), NUM2DBL(top_p), NUM2DBL(min_p),
++                                    NUM2ULL(seed), NUM2ULL(position)));
++}
++
++// tree(lattice, count, temperature, a, b, seed, position): [[chance, id, parent row], ...]
++static VALUE tree(VALUE self, VALUE lattice, VALUE count, VALUE temperature, VALUE a, VALUE b, VALUE seed, VALUE position) {
++    long bytes = 272 * sizeof(float), depths = RSTRING_LEN(StringValue(lattice)) / bytes;
++    int n = NUM2INT(count);
++    double t = NUM2DBL(temperature);
++    if (n < 1 || n > CITRI_TREE_NODES || depths < 1 || depths > CITRI_TREE_NODES || RSTRING_LEN(lattice) % bytes || !(t >= 0))
++        rb_raise(rb_eArgError, "invalid tree");
++    CitriNode nodes[CITRI_TREE_NODES];
++    n = citri_race_tree((const float *)RSTRING_PTR(lattice), (int)depths, n, t, NUM2DBL(a), NUM2DBL(b), NUM2ULL(seed), NUM2ULL(position), nodes);
++    VALUE result = rb_ary_new_capa(n);
++    for (int i = 0; i < n; ++i)
++        rb_ary_push(result, rb_ary_new_from_args(3, DBL2NUM(nodes[i].chance), UINT2NUM(nodes[i].id), INT2NUM(nodes[i].parent)));
++    RB_GC_GUARD(lattice);
++    return result;
++}
++
++void citri_init_race(VALUE citri) {
++    VALUE mod = rb_define_module_under(citri, "Race");
++    rb_define_singleton_method(mod, "draw", draw, 7);
++    rb_define_singleton_method(mod, "tree", tree, 7);
++}
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/dflash2.rb b/lib/citri/engine/museglimmer15/rx7900xtx/dflash2.rb
+index 99ee313..734b494 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/dflash2.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/dflash2.rb
+@@ -84,6 +84,17 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       ROW_BYTES = 4*MuseDrafter::LATTICE_WORDS
+       # Scoring the other depths takes about 3% of a round, a sixth of a token.
+       REST_CHANCE = Float(ENV.fetch('CITRI_REST_CHANCE', '0.25'))
++      # Above temperature 0 the seed fixes the draws (src/race.c), and the tree
++      # prefers the tokens that are early in the race: how much the drafter's
++      # scores and the times count. Fitted for tokens per round on our recorded
++      # replies at 0.7 and 1.
++      SCORE, TIME = 0.6, 0.4
++
++      # The tree for a request: size rows from the anchor at a position.
++      def self.for(anchor, raw, size, sampling, seed, position, &rest)
++        return new(anchor, raw, size, &rest) if sampling.temperature.zero?
++        allocate.tap { |tree| tree.send(:draft, anchor, raw, size, sampling.temperature, seed, position, &rest) }
++      end
+ 
+       # Rows in the order they are verified: ids[0] is the anchor, and row i
+       # continues row parents[i] < i.
+@@ -123,10 +134,11 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       # them. Every token is a plain sample of the target's distribution; a
+       # row only saves the pass that would have computed what follows it. So
+       # the output does not depend on the draft at any temperature.
+-      def follow(rows, sampling, rng)
++      # position: the anchor's.
++      def follow(rows, sampling, seed, position)
+         path = [0]
+         loop do
+-          id = sampling.sample(rows[path.last], rng)
++          id = sampling.race(rows[path.last], seed, position+path.size)
+           row = (path.last+1...@ids.size).find { |i| @parents[i] == path.last && @ids[i] == id }
+           return [path, id, sampling] unless row
+           sampling = sampling.after_token(id)
+@@ -136,6 +148,20 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+ 
+       private
+ 
++      def draft(anchor, raw, size, temperature, seed, position)
++        nodes = Race.tree(raw, size-1, temperature, SCORE, TIME, seed, position+1)
++        depth = raw.bytesize/ROW_BYTES
++        if block_given? && levels(nodes).zip(nodes).any? { |level, (chance, *)| level == depth && chance >= REST_CHANCE }
++          nodes = Race.tree(raw+yield, size-1, temperature, SCORE, TIME, seed, position+1)
++        end
++        first = {}
++        nodes.each_with_index { |(_, _, parent), i| first[parent] ||= i+1 }
++        likeliest_first([anchor, *nodes.map { |n| n[1] }], [nil, *nodes.map(&:last)], first)
++      end
++
++      # How many tokens after the anchor each node is.
++      def levels(nodes) = nodes.each_with_object([0]) { |(_, _, parent), all| all << all[parent]+1 }.drop(1)
++
+       # A frontier entry: the best child of a row that chose this column of
+       # the level before, reached with the given probability.
+       def candidate(row, level, column, reach)
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_prompt_cache.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_prompt_cache.rb
+index 500a9c4..27b7ab6 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_prompt_cache.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_prompt_cache.rb
+@@ -330,11 +330,12 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       restore_text(timings)
+       restore_drafter(boundary, timings) if @share_drafter
+       rng = Random.new(seed)
+-      token = sampling.sample(@target.step(ids.last), rng)
++      seed &= 2**64-1
++      token = sampling.race(@target.step(ids.last), seed, ids.size)
+       @drafter&.inject(boundary, 0, 1, defer: true)
+       timings&.finish_prompt
+       if @drafter
+-        _, _, drafted, accepted, = MuseDFlash.decode(@target, @drafter, @vocab, token, limit, @capacity, @target.widest, sampling, rng,
++        _, _, drafted, accepted, = MuseDFlash.decode(@target, @drafter, @vocab, token, limit, @capacity, @target.widest, sampling, seed, rng,
+                                                      Random.new(seed ^ 0x85ebca6b), DFlash2::MIN_SURVIVAL, &emit)
+         timings&.record_drafts(drafted, accepted)
+       else
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/muse_speculative.rb b/lib/citri/engine/museglimmer15/rx7900xtx/muse_speculative.rb
+index 38829c9..83bcf2b 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/muse_speculative.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/muse_speculative.rb
+@@ -143,7 +143,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+   # token, at most limit, and stops at an end-of-generation token. The
+   # anchor's deferred injection must be pending in the drafter.
+   module MuseDFlash
+-    def self.decode(v, d, vocab, anchor, limit, capacity, width, sampling, rng, draft_rng, min_survival)
++    def self.decode(v, d, vocab, anchor, limit, capacity, width, sampling, seed, rng, draft_rng, min_survival)
+       clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+       rounds = emitted = proposed = accepted = 0
+       elapsed = Hash.new(0.0)
+@@ -162,7 +162,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+         tree = nil
+         proposals = []
+         if fits == MuseDrafter::BLOCK
+-          tree = DFlash2::Tree.new(anchor, d.lattice(pos, anchor), fits) { d.rest_lattice }
++          tree = DFlash2::Tree.for(anchor, d.lattice(pos, anchor), fits, sampling, seed, pos) { d.rest_lattice }
+           ids = tree.ids
+         else
+           proposals = DFlash2.propose(d, pos, anchor, fits, sampling, draft_rng, min_survival) if fits
+@@ -173,7 +173,7 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+         rows = v.verify(ids, tree&.parents)
+         elapsed[:verify_run] += clock.call-t
+         if tree
+-          path, next_id, sampling = tree.follow(rows, sampling, rng)
++          path, next_id, sampling = tree.follow(rows, sampling, seed, pos)
+         else
+           good, next_id, sampling = DFlash2.accept(proposals, rows, sampling, rng)
+           path = (0..good).to_a
+diff --git a/lib/citri/engine/museglimmer15/rx7900xtx/sampling.rb b/lib/citri/engine/museglimmer15/rx7900xtx/sampling.rb
+index 62e7139..f57b691 100644
+--- a/lib/citri/engine/museglimmer15/rx7900xtx/sampling.rb
++++ b/lib/citri/engine/museglimmer15/rx7900xtx/sampling.rb
+@@ -1,4 +1,5 @@
+ require_relative 'base'
++require_relative 'native'
+ class Citri::Engine::MuseGlimmer15::RX7900XTX
+   class Sampling
+     EFFORTS = %w[off low high xhigh].freeze
+@@ -84,6 +85,15 @@ class Citri::Engine::MuseGlimmer15::RX7900XTX
+       Sampling.draw(target(row),rng)
+     end
+ 
++    # The token at a position of the text, drawn from target(row) by the race
++    # of src/race.c: the draw depends on the seed, the position and the row
++    # alone, so a draft can take it into account before the row is known.
++    def race(row,seed,position)
++      ids, logits = row.unpack('L<e'*(row.bytesize/8)).each_slice(2).to_a.transpose
++      return ids[logits.index(logits.max)] if @temperature.zero?
++      Race.draw(row,ids.size,@temperature,@top_p,@min_p,seed,position)
++    end
++
+     def format_prompt(text)
+       return text unless @reasoning
+       header = "<|im_start|>system\nReasoning effort is set to #{@reasoning}."
+diff --git a/src/race.c b/src/race.c
+new file mode 100644
+index 0000000..49927d5
+--- /dev/null
++++ b/src/race.c
+@@ -0,0 +1,100 @@
++/* Sampling as an exponential race, and draft trees that know its randomness.
++ *
++ * A request's seed fixes a unit exponential time E for every position and
++ * token. The token at a position is the one with the least E/p, where p is its
++ * probability: each token wins with probability p, independently at each
++ * position, so the text has the model's distribution. The drafter can see the
++ * same times before the target runs, so a draft can prefer the tokens that are
++ * early in the race. The tree changes which tokens are verified, never which
++ * are drawn. After "Zero Entropy Speculative Decoding" (arXiv 2612.25280). */
++#include "race.h"
++#include <float.h>
++#include <math.h>
++
++// SplitMix64's step and finalizer.
++static uint64_t mix(uint64_t z) {
++    z += 0x9e3779b97f4a7c15ull;
++    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
++    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
++    return z ^ (z >> 31);
++}
++
++static uint64_t race_key(uint64_t seed, uint64_t position) { return mix(mix(seed) ^ position); }
++
++static double race_time(uint64_t key, uint32_t id) {
++    return -log(((mix(key ^ ((uint64_t)id << 32)) >> 12) + 0.5) * 0x1p-52);
++}
++
++uint32_t citri_race_draw(const CitriCandidate *row, int count, double temperature, double top_p, double min_p,
++                         uint64_t seed, uint64_t position) {
++    int best = 0;
++    for (int k = 1; k < count; ++k)
++        if (row[k].logit > row[best].logit) best = k;
++    if (temperature == 0) return row[best].id;
++    double peak = row[best].logit, sum = 0, covered = 0, first = DBL_MAX;
++    double weights[CITRI_RACE_CANDIDATES];
++    for (int k = 0; k < count; ++k) sum += weights[k] = exp((row[k].logit - peak) / temperature);
++    uint64_t key = race_key(seed, position);
++    for (int k = 0; k < count && weights[k] >= min_p; ++k) {
++        double time = race_time(key, row[k].id) / weights[k];
++        if (time < first) first = time, best = k;
++        if ((covered += weights[k]) >= top_p * sum) break;
++    }
++    return row[best].id;
++}
++
++/* The chance that a candidate is the one the target draws, given its score by
++ * the drafter and its time: the softmax of a*score + b*temperature*log(1/E)
++ * over the sixteen candidates (DICE, arXiv 2611.27891). a also corrects a
++ * drafter that is too sure, and b is how far its scores can be trusted to tell
++ * who wins the race. DFlash2::Tree has the two. */
++
++typedef struct {
++    double chance[16]; // the best first
++    int candidate[16];
++} Siblings;
++
++static void siblings(Siblings *s, const float *row, int predecessor, double temperature, double a, double b, uint64_t key) {
++    const float *scores = row + 16 * (1 + predecessor);
++    double z[16], top = -DBL_MAX, sum = 0;
++    for (int k = 0; k < 16; ++k) {
++        z[k] = a * scores[k];
++        if (temperature > 0) z[k] -= b * temperature * log(race_time(key, (uint32_t)row[k]));
++        top = fmax(top, z[k]);
++    }
++    for (int k = 0; k < 16; ++k) sum += z[k] = exp(z[k] - top);
++    for (int k = 0; k < 16; ++k) {
++        int at = k;
++        for (; at > 0 && s->chance[at-1] < z[k] / sum; --at)
++            s->chance[at] = s->chance[at-1], s->candidate[at] = s->candidate[at-1];
++        s->chance[at] = z[k] / sum, s->candidate[at] = k;
++    }
++}
++
++int citri_race_tree(const float *lattice, int depths, int count, double temperature, double a, double b,
++                    uint64_t seed, uint64_t position, CitriNode *nodes) {
++    // For each row of the tree, its children, how many of them it has, and what it is.
++    static _Thread_local Siblings children[CITRI_TREE_NODES + 1];
++    int taken[CITRI_TREE_NODES + 1] = {0}, depth[CITRI_TREE_NODES + 1] = {0};
++    double chance[CITRI_TREE_NODES + 1] = {1};
++    siblings(&children[0], lattice, 0, temperature, a, b, race_key(seed, position));
++    int n = 0;
++    while (n < count) {
++        int row = -1;
++        double best = -1;
++        for (int r = 0; r <= n; ++r) {
++            if (depth[r] == depths || taken[r] == 16) continue;
++            double c = chance[r] * children[r].chance[taken[r]];
++            if (c > best) best = c, row = r;
++        }
++        if (row < 0) break;
++        const Siblings *s = &children[row];
++        int k = taken[row]++, candidate = s->candidate[k], d = depth[row];
++        nodes[n++] = (CitriNode){best, (uint32_t)lattice[272 * d + candidate], row};
++        chance[n] = best;
++        depth[n] = d + 1;
++        if (d + 1 < depths)
++            siblings(&children[n], lattice + 272 * (d + 1), candidate, temperature, a, b, race_key(seed, position + d + 1));
++    }
++    return n;
++}
+diff --git a/src/race.h b/src/race.h
+new file mode 100644
+index 0000000..96a2654
+--- /dev/null
++++ b/src/race.h
+@@ -0,0 +1,19 @@
++#pragma once
++#include <stdint.h>
++
++enum { CITRI_RACE_CANDIDATES = 64, CITRI_TREE_NODES = 15 };
++
++typedef struct { uint32_t id; float logit; } CitriCandidate;
++typedef struct { double chance; uint32_t id; int parent; } CitriNode;
++
++/* The token that wins the race at a position, among the likeliest count of the
++ * target's (the best first) that top_p and min_p leave. */
++uint32_t citri_race_draw(const CitriCandidate *row, int count, double temperature, double top_p, double min_p,
++                         uint64_t seed, uint64_t position);
++
++/* The count tokens likeliest to be drawn from position on, as a tree: the
++ * chance of each (with all before it), its id and its parent's row, 0 for the
++ * anchor and i+1 for node i. lattice: the drafter's rows for depths positions,
++ * of sixteen candidates and 256 scores. Returns how many there are. */
++int citri_race_tree(const float *lattice, int depths, int count, double temperature, double a, double b,
++                    uint64_t seed, uint64_t position, CitriNode *nodes);
